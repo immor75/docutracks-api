@@ -138,5 +138,27 @@ const string P = "ActionContext.Current.Parameters.";
 Check("Clean: type and stack removed", V1Mobile.Clean("Δεν επιτρέπεται. System.Exception: x\r\n   at A.B()") == "Δεν επιτρέπεται.");
 Check("Clean: empty", V1Mobile.Clean("  ") is null);
 
+/* ---------- list sort ---------- */
+Check("Sort: only IssueDate asc needs work",
+    SearchService.IsAscending(new DocumentSort("IssueDate", "asc")) && !SearchService.IsAscending(new DocumentSort("IssueDate", "desc"))
+    && !SearchService.IsAscending(new DocumentSort("Title", "asc")) && !SearchService.IsAscending(null));
+{
+    // Oldest first, page by page, from v1's newest-first pages: every case gives the exact rows.
+    var bad = new List<string>();
+    foreach (var total in new[] { 0, 1, 5, 19, 20, 21, 41, 818 })
+    foreach (var size in new[] { 1, 7, 20 })
+    for (var page = 1; page <= (total + size - 1) / size + 1; page++)
+    {
+        var desc = Enumerable.Range(0, total).Reverse().ToList();
+        var got = new List<int>();
+        foreach (var (p, skip, take) in SearchService.AscendingWindow(total, page, size))
+            got.AddRange(desc.Skip((p - 1) * size).Take(size).Skip(skip).Take(take));
+        got.Reverse();
+        if (!got.SequenceEqual(Enumerable.Range(0, total).Skip((page - 1) * size).Take(size))) bad.Add($"{total}/{size}/{page}");
+    }
+    Check("Sort: ascending pages from newest-first pages", bad.Count == 0, string.Join(", ", bad));
+    Check("Sort: a window spans at most two v1 pages", SearchService.AscendingWindow(41, 1, 20).Count == 2 && SearchService.AscendingWindow(40, 1, 20).Count == 1);
+}
+
 Console.WriteLine(failed == 0 ? "All passed." : $"{failed} failed.");
 return failed == 0 ? 0 : 1;

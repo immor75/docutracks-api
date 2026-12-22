@@ -20,26 +20,33 @@ public sealed class SearchService(V1Client v1, FiltersService filters, IReferenc
         var page = Math.Max(1, req.PageNumber);
         var (from, to) = PeriodRange(req.Period, DateTime.Today);
         var body = ToV1(req.GroupId, key, req.Search, from, to, req.Criteria);
-        body["PageNumber"] = page;
-        body["PageSize"] = size;
-        body["IncludeCount"] = true;
-        body["ForList"] = true;
 
-        var res = await v1.Json(HttpMethod.Post, "services/documents/documentslistsearch/", body, ct)
-                  ?? throw new ApiException("Η αναζήτηση δεν επέστρεψε αποτέλεσμα.");
-        if (res["Success"]?.GetValue<bool>() == false)
-            throw new ApiException(res["ErrorInfo"]?["ErrorMessage"]?.GetValue<string>() ?? "Η αναζήτηση απέτυχε.");
-        var payload = res["Payload"];
+        // v1 ignores sorting and always returns the newest first (Ημ. Δημ/ας, descending).
+        // Oldest first: the same rows, read from the end of v1's order and reversed.
+        List<JsonNode> nodes;
+        int total;
+        if (IsAscending(req.Sort))
+        {
+            (_, total) = await Page(body, 1, 1, ct);
+            nodes = [];
+            foreach (var (descPage, skip, take) in AscendingWindow(total, page, size))
+            {
+                var (data, _) = await Page(body, descPage, size, ct);
+                nodes.AddRange(data.Skip(skip).Take(take));
+            }
+            nodes.Reverse();
+        }
+        else
+        {
+            (nodes, var count) = await Page(body, page, size, ct);
+            total = count < 0 ? nodes.Count : count;
+        }
+
         var statuses = await reference.Statuses(ct);
         var userId = user.Required.Id;
-        var rows = (payload?["Data"]?.AsArray() ?? [])
-            .Where(n => n is not null)
-            .Select(n => MapRow(n!, userId, statuses))
-            .ToList();
+        var rows = nodes.Select(n => MapRow(n, userId, statuses)).ToList();
         await FillNextToSign(rows, ct);
 
-        var pageNode = payload?["Page"];
-        var total = pageNode?["TotalElements"]?.GetValue<int>() ?? rows.Count;
         return new SearchDocumentsPayload
         {
             Data = rows,
@@ -47,6 +54,48 @@ public sealed class SearchService(V1Client v1, FiltersService filters, IReferenc
             Columns = await ColumnsFor(key, ct),
             Period = new AppliedPeriod(Json.Day(from), Json.Day(to ?? DateTime.Today)!),
         };
+    }
+
+    /// <summary>One page of v1 `documentslistsearch`: its rows and the total (-1 when v1 gives none).</summary>
+    private async Task<(List<JsonNode> Rows, int Total)> Page(JsonObject body, int page, int size, CancellationToken ct)
+    {
+        var b = (JsonObject)body.DeepClone();
+        b["PageNumber"] = page;
+        b["PageSize"] = size;
+        b["IncludeCount"] = true;
+        b["ForList"] = true;
+        var res = await v1.Json(HttpMethod.Post, "services/documents/documentslistsearch/", b, ct)
+                  ?? throw new ApiException("Η αναζήτηση δεν επέστρεψε αποτέλεσμα.");
+        if (res["Success"]?.GetValue<bool>() == false)
+            throw new ApiException(res["ErrorInfo"]?["ErrorMessage"]?.GetValue<string>() ?? "Η αναζήτηση απέτυχε.");
+        var payload = res["Payload"];
+        var rows = (payload?["Data"]?.AsArray() ?? []).Where(n => n is not null).Select(n => n!).ToList();
+        return (rows, payload?["Page"]?["TotalElements"]?.GetValue<int>() ?? -1);
+    }
+
+    /// <summary>Only Ημ. Δημ/ας can be sorted (v1 order); ascending is the one that needs work.</summary>
+    internal static bool IsAscending(DocumentSort? sort) =>
+        sort is { Column: "IssueDate" } && string.Equals(sort.Direction, "asc", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Page `page` of the oldest-first order, as slices of v1's newest-first pages of the same size:
+    /// at most two (descPage, skip, take), in v1 order; the caller reverses the rows.
+    /// </summary>
+    internal static List<(int DescPage, int Skip, int Take)> AscendingWindow(int total, int page, int size)
+    {
+        var parts = new List<(int, int, int)>();
+        var hi = total - (page - 1) * size;          // exclusive end, in newest-first positions
+        var lo = Math.Max(0, total - page * size);
+        if (total <= 0 || size <= 0 || page < 1 || hi <= 0) return parts;
+        for (var pos = lo; pos < hi;)
+        {
+            var descPage = pos / size + 1;
+            var skip = pos % size;
+            var take = Math.Min(size - skip, hi - pos);
+            parts.Add((descPage, skip, take));
+            pos += take;
+        }
+        return parts;
     }
 
     /// <summary>The DashboardSearchRequest of a folder, search, period and criteria (also used by export).</summary>
