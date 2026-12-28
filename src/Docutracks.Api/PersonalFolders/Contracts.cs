@@ -54,6 +54,7 @@ public sealed record RenameRequest(int GroupId, int Id, string? Name);
 
 public sealed record FoldersRequest(int GroupId, List<int>? Ids, int? ParentId);
 
-public sealed record DocumentsRequest(int GroupId, int FolderId, int? TargetId, List<int>? CopyIds);
+/// <summary>DocumentIds (only for adding): documents whose copy the page does not know, such as one just registered; the copy of the group is filed.</summary>
+public sealed record DocumentsRequest(int GroupId, int FolderId, int? TargetId, List<int>? CopyIds, List<int>? DocumentIds = null);
 
 public sealed record ShareRequest(int GroupId, int Id, List<int>? UserIds);

@@ -41,8 +41,9 @@ public sealed class RegisterService(
                 {
                     7 => outgoing,
                     1 => incoming,
-                    6 => !role.IsProtocolUser,
-                    _ => !(role.IsProtocolUser && t.IdNewDocType != 5),
+                    // NewDocumentSelectionHelper: neither a draft nor ΦΕΑ for the central protocol.
+                    5 or 6 => !role.IsProtocolUser,
+                    _ => true,
                 })
             .Select(t => new NewDocType
             {
@@ -174,11 +175,12 @@ public sealed class RegisterService(
         var newType = RegisterForms.NewTypeOf.GetValueOrDefault(current.DocumentType);
         var form = await forms.Build(groupId, newType, false, ct);
         var limited = current.DocumentType != DocumentType.Draft && current.HasProtocol;
+        var locked = limited ? await LockedAttachments(current.DocumentType, ct) : [];
         form.Fields = form.Fields.Where(f => f.Key is not ("SaveTitle" or "FromTemplate")).ToList();
         foreach (var f in form.Fields)
         {
             if (f.HiddenIf?.Key == "FromTemplate") f.HiddenIf = null;
-            if (limited && Limited.Contains(f.Key)) f.ReadOnly = true;
+            if (limited && (Limited.Contains(f.Key) || locked.Contains(f.Key))) f.ReadOnly = true;
             if (f.Kind != "display" && current.Values.TryGetValue(f.Key, out var v)) f.Value = v;
         }
         var label = form.Title[(form.Title.IndexOf('(') + 1)..].TrimEnd(')');
@@ -190,6 +192,22 @@ public sealed class RegisterService(
             ? $"Περιορισμένη επεξεργασία: το έγγραφο έχει Αριθμ. Πρωτ. {current.ProtocolText}. Το κυρίως έγγραφο, το είδος, ο αποστολέας, τα σχετικά έγγραφα και τα στοιχεία πρωτοκόλλου δεν αλλάζουν."
             : null;
         return form;
+    }
+
+    /// <summary>Attachments that the installation does not let change after protocol (DocumentPropertiesEditor).</summary>
+    private async Task<HashSet<string>> LockedAttachments(int documentType, CancellationToken ct) => LockedAttachments(
+        documentType is DocumentType.Incoming or DocumentType.Outgoing,
+        await settings.Bool("ShouldAllowAttachmentsEditInLimitedEditMode", true, ct) || await settings.Bool("AllowFullAttachmentsEditInLimitedEditMode", false, ct),
+        await settings.Bool("AllowOnlyIncomingOrOutgoingInternalAttachmentsEditInLimitedEditMode", false, ct),
+        await settings.Bool("AllowOnlyIncomingOrOutgoingSignerAttachmentsEditInLimitedEditMode", false, ct));
+
+    internal static HashSet<string> LockedAttachments(bool inOrOut, bool all, bool internalOnly, bool signerOnly)
+    {
+        if (all) return [];
+        HashSet<string> locked = ["Attachments"];
+        if (!(inOrOut && internalOnly)) locked.Add("InternalAttachments");
+        if (!(inOrOut && signerOnly)) locked.Add("SignerAttachments");
+        return locked;
     }
 
     private async Task EnsureEdit(int id, int groupId, CancellationToken ct)

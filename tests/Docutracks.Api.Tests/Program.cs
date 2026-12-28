@@ -457,6 +457,9 @@ Check("Sort: only IssueDate asc needs work",
     var known = new Dictionary<int, int> { [101] = 1, [300] = 3, [301] = 3 };
     var (next, change) = PersonalFoldersService.Adding([D(100, 1)], [101, 300, 301, 400], known, 5, "Α");
     Check("folders: a document is filed once, whichever copy", J(change.Done.Select(x => $"{x}").ToList()) == "300" && J(change.Failed.Select(x => $"{x.Id}").ToList()) == "101|301|400" && next.Count == 2 && next[1].KindId == 5);
+    Check("register: attachments after protocol follow the settings", RegisterService.LockedAttachments(true, true, false, false).Count == 0
+        && RegisterService.LockedAttachments(true, false, true, false).SetEquals(["Attachments", "SignerAttachments"])
+        && RegisterService.LockedAttachments(false, false, true, true).Count == 3);
     Check("folders: search text is not a pattern", PersonalFoldersService.Like("5%_[~") == "%5~%~_~[~~%");
 }
 

@@ -236,7 +236,9 @@ public sealed class PersonalFoldersService(IDb db, ClassicFolders classic, ISett
     public async Task<ChangePayload> AddDocuments(DocumentsRequest r, CancellationToken ct)
     {
         var folder = Editable(await Load(r.GroupId, ct), r.FolderId);
-        return await Add(r.GroupId, folder, Wanted(r), null, ct);
+        if (r.DocumentIds is not { Count: > 0 }) return await Add(r.GroupId, folder, Wanted(r), null, ct);
+        var copies = await CopiesOf(r.GroupId, r.DocumentIds.Distinct().Take(MaxItems + 1).ToList(), ct);
+        return await Add(r.GroupId, folder, Wanted(r with { CopyIds = [.. r.CopyIds ?? [], .. copies] }), null, ct);
     }
 
     public async Task<ChangePayload> RemoveDocuments(DocumentsRequest r, CancellationToken ct)
@@ -256,6 +258,19 @@ public sealed class PersonalFoldersService(IDb db, ClassicFolders classic, ISett
         if (added.Done.Count == 0) return added;
         var removed = await Remove(r.GroupId, from, added.Done, ct);
         return new ChangePayload(removed.Done, [.. added.Failed, .. removed.Failed]);
+    }
+
+    /// <summary>The group's copy of each document: the one it owns, else the one it created (as ViewService.Copies).</summary>
+    private async Task<List<int>> CopiesOf(int GroupId, List<int> DocumentIds, CancellationToken ct)
+    {
+        var copies = (await db.Query<CopyRow>(
+            """
+            SELECT dc.IdDocumentCopy AS CopyId, dc.IdDocument AS DocumentId FROM Document.DocumentCopy dc
+             WHERE dc.IdDocument IN @DocumentIds AND (dc.IdOwnedByGroup = @GroupId OR dc.IdCreatedByGroup = @GroupId)
+             ORDER BY CASE WHEN dc.IdOwnedByGroup = @GroupId THEN 0 ELSE 1 END, dc.CreationDate, dc.IdDocumentCopy
+            """, new { DocumentIds, GroupId }, ct)).GroupBy(c => c.DocumentId).ToDictionary(g => g.Key, g => g.First().CopyId);
+        return copies.Count == DocumentIds.Count ? DocumentIds.Select(d => copies[d]).ToList()
+            : throw new ApiException("Το έγγραφο δεν ανήκει στην υπηρεσία που έχετε επιλέξει.");
     }
 
     private static List<int> Wanted(DocumentsRequest r) =>
