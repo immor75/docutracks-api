@@ -38,10 +38,11 @@ browser ──/api/v2/documents/...──► .NET 8 service
 | `GET {id}/history` | SQL (κινήσεις, ιστορικό ενεργειών) |
 | `GET {id}/files` | αρχεία από v1 `file/get/{id}`, ZIP στο service |
 | `GET /services/file/get/{id}` | μένει στο v1 (ο client το καλεί ήδη) |
-| `POST actions` | v1 `document/get/formobile` ανά έγγραφο (`CanExecute`)· `Mass` = `UIActionsHelper._availableMassiveUiActions` |
+| `POST actions` | με `Open` η σελίδα `UiViewDoc/{id}`, για επιλογή το `Massive/{υπηρεσία}/` με τα ids: το μενού που δίνει το ίδιο το Razor. Αν δεν διαβαστεί, το v1 `document/get/formobile`, που ξέρει μόνο 26 σταθερές ενέργειες· `Mass` = `UIActionsHelper._availableMassiveUiActions` |
 | `POST flags` | `Document/{υπηρεσία}/UpdateDocumentReadyStatus`, `UpdateDocumentImportance` (JSON) |
 | `POST export` | `List/{υπηρεσία}/RequestDocumentExport` ή `ExportDocumentsExtended` με `docIds` (ίδια εργασία Gateway με το Razor)· με φίλτρα, τα ids από το v1 `documentslistsearch` (έως 5.000) |
-| `GET action-data/{code}` | περιγραφή φόρμας στο service· επιλογές από SQL και οργανόγραμμα v1 |
+| `GET action-data/{code}` | περιγραφή φόρμας στο service· επιλογές από SQL και οργανόγραμμα v1. Politis, ιστοσελίδα φορέα και Κοινωφελείς: από τη φόρμα της κλασικής σελίδας (`HtmlForm`, `ActionsService.Client.cs`) |
+| `GET lookup/{source}` | `Politis/SearchProcedures` του κλασικού |
 | `POST action` | φόρμα `UiViewDoc/{Code}/{id}` → POST `UiViewDoc/{id}` με `uiactionexec = Code` (πεδία του `UiActions/UiViewDoc/{Code}.cshtml`) |
 | `GET thematic-folders` | SQL |
 | `GET sign-data`, `POST sign` | SQL (μέσα υπογραφής του χρήστη)· v1 `sign/remote/document` ανά έγγραφο, με τα ίδια διαπιστευτήρια και OTP (όπως η μαζική υπογραφή του Razor) |

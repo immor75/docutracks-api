@@ -137,8 +137,11 @@ public sealed record RazorNewContact(string Ref, string Name, string? Email);
 /// <summary>Common.Constants used in the forms.</summary>
 internal static class Classic
 {
-    public const int KinisiSend = 2, KinisiReturn = 3, KinisiInform = 6;
-    public const int EnergeiaNone = 5;
+    public const int KinisiSend = 2, KinisiReturn = 3, KinisiInform = 6, KinisiForward = 7, KinisiApprove = 8;
+    public const int EnergeiaSignature = 1, EnergeiaNone = 5, EnergeiaForward = 10;
+    public const int ProtocolGroup = 1;
+    public const int RoleSanctioner = 29, RoleConsultor = 42;
+    public const int SiteDiavgeia = 3, SiteKimdis = 4, SiteNationalPrintHouse = 6;
     public const int RelationReply = 1, RelationOther = 6;
     public const int SignatureFinal = 1, SignatureEndorsement = 2, SignatureAuthor = 3, SignatureRatifier = 4;
     public const string Params = "ActionContext.Current.Parameters.";

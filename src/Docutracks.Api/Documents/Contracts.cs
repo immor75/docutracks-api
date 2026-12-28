@@ -288,13 +288,15 @@ public sealed class DocumentActionsRequest
 {
     public int GroupId { get; init; }
     public List<int> DocumentIds { get; init; } = [];
+    /// <summary>The document is open on screen: all its actions (it is marked as read). Else: the mass actions of a selection.</summary>
+    public bool Open { get; init; }
 }
 
 public sealed record DocumentActions(int DocumentId, List<DocumentAction> Actions);
 
 public sealed record DocumentActionsPayload(List<DocumentActions> Documents);
 
-/// <summary>A field of an action form; Kind decides which properties apply (comment, select, checkbox, people, thematicFolders).</summary>
+/// <summary>A field of an action form; Kind decides which properties apply (comment, text, date, select, radio, checkbox, people, thematicFolders, files, info, warning, search).</summary>
 public sealed class ActionField
 {
     public string Key { get; init; } = "";
@@ -311,7 +313,36 @@ public sealed class ActionField
     public PerItem? PerItem { get; init; }
     public bool? AllowNew { get; init; }
     public object? Value { get; init; }
+    /// <summary>Required only while another field has this value.</summary>
+    public FieldCondition? RequiredIf { get; init; }
+    /// <summary>Shown (and sent) only while all these fields have these values.</summary>
+    public List<FieldCondition>? ShowIf { get; init; }
+    // date
+    public bool? NotFuture { get; init; }
+    public bool? NotPast { get; init; }
+    // search: a value picked from `GET lookup/{Source}`
+    public string? Source { get; init; }
+    // files
+    public AcceptCondition? AcceptIf { get; init; }
+    public int? MaxSizeMb { get; init; }
+    // info
+    public List<InfoItem>? Items { get; init; }
 }
+
+public sealed record FieldCondition(string Key, object Value);
+
+/// <summary>Accepted extensions while another field has this value.</summary>
+public sealed record AcceptCondition(string Key, object Value, string Accept, string Message);
+
+/// <summary>A row of `GET lookup/{source}`; Sets: values it gives to other fields when picked.</summary>
+public sealed class LookupItem
+{
+    public int Id { get; init; }
+    public string Label { get; init; } = "";
+    public Dictionary<string, string>? Sets { get; init; }
+}
+
+public sealed record InfoItem(string Label, string Value);
 
 public sealed class SelectOption
 {

@@ -10,7 +10,7 @@ namespace Docutracks.Api.Documents;
 /// </summary>
 public sealed class RegisterService(
     IDb db, IReference reference, ISettings settings, RegisterForms forms, DocumentValues values, ViewService view,
-    V1Mobile mobile, ClassicWriter writer, TempFiles temp, UserContext user)
+    V1Mobile mobile, ClassicActions available, ClassicWriter writer, TempFiles temp, UserContext user)
 {
     /* ---------- types ---------- */
 
@@ -76,7 +76,8 @@ public sealed class RegisterService(
         var actions = await mobile.Get(id, groupId, ct);
         if (!actions.CanSee) throw ApiException.NotFound();
         var code = mode == "answer" ? "UiAnswer" : "UiClone";
-        var a = actions.Actions.FirstOrDefault(x => x.Code == code);
+        var a = actions.Actions.FirstOrDefault(x => x.Code == code)
+                ?? (await available.OfOpen(id, groupId, ct)).FirstOrDefault(x => x.Code == code); // v1 does not list UiClone
         if (a is not { Enabled: true }) throw new ApiException(a?.Reason ?? "Η ενέργεια δεν είναι διαθέσιμη.");
         var v = await view.View(id, groupId, ct);
         return new Src(id, v.Title, v.ProtocolText, v.Type);

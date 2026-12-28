@@ -10,14 +10,19 @@ namespace Docutracks.Api.Documents;
 /// </summary>
 public sealed class V1Mobile(V1Client v1, UserContext user)
 {
-    public sealed record Result(bool CanSee, string? Error, List<DocumentAction> Actions);
+    public sealed record Result(bool CanSee, string? Error, List<DocumentAction> Actions)
+    {
+        public string? NextUserToSign { get; init; }
+        public string? NextGroupToSign { get; init; }
+        public bool SignedByExternal { get; init; }
+    }
 
     /// <summary>Actions offered for several documents from the list (UIActionsHelper._availableMassiveUiActions).</summary>
     public static readonly HashSet<string> Mass =
     [
         "UiSign", "UiArchive", "UiSend", "UiSendToChild", "UiSendToFirstLevelChild", "UiAssign", "UiConvertSxedio",
         "UiConvertSxedioSignReturnToCreator", "UiSignatureVerifiersNotification", "UiNotify", "UiInform", "UiSendToSign",
-        "UiDiavgeiaPublish", "UiTaskAssignment", "UiUnAssign", "UiValidateTaskAssignment",
+        "UiDiavgeiaPublish", "UiTaskAssignment", "UiUnAssign", "UiUnArchive", "UiValidateTaskAssignment",
     ];
 
     public async Task<Result> Get(int documentId, int groupId, CancellationToken ct)
@@ -44,8 +49,15 @@ public sealed class V1Mobile(V1Client v1, UserContext user)
             })
             .Where(a => a.Code.Length > 0)
             .ToList();
-        return new Result(true, null, actions);
+        return new Result(true, null, actions)
+        {
+            NextUserToSign = Text(doc["NextUserToSign"]),
+            NextGroupToSign = Text(doc["NextGroupToSign"]),
+            SignedByExternal = doc["SignedByExternal"]?.GetValue<bool>() ?? false,
+        };
     }
+
+    private static string? Text(JsonNode? n) => n?.GetValue<string>() is { } s && !string.IsNullOrWhiteSpace(s) ? s : null;
 
     public async Task<bool> CanSee(int documentId, int groupId, CancellationToken ct) => (await Get(documentId, groupId, ct)).CanSee;
 

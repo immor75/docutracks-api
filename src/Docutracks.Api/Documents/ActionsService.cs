@@ -5,17 +5,18 @@ using Microsoft.Extensions.Caching.Memory;
 namespace Docutracks.Api.Documents;
 
 /// <summary>
-/// `POST actions`, `GET action-data/{code}`, `POST action`, `GET thematic-folders`. Availability from
-/// v1 (CanExecute), forms built here from the Razor views of each action, execution by posting the
+/// `POST actions`, `GET action-data/{code}`, `GET lookup/{source}`, `POST action`, `GET thematic-folders`. Availability
+/// from the classic UI (ClassicActions), forms built here from the Razor views of each action, execution by posting the
 /// same form as the user (ClassicWriter → DocumentController → IUiAction.ExecuteAction).
 /// </summary>
-public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter writer, ViewService view, IDb db, IReference reference, ISettings settings, IMemoryCache cache)
+public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, ClassicActions actions, ClassicClient classic, ClassicWriter writer, ViewService view, IDb db, IReference reference, ISettings settings, IMemoryCache cache)
 {
     /// <summary>Actions this UI runs with a form of its own (the rest stay links to the classic UI).</summary>
     public static readonly HashSet<string> WithForm =
     [
         "UiArchive", "UiUnArchive", "UiCancel", "UiDelete", "UiUnAssign", "UiReturn", "UiFreeze", "UiUnfreeze",
         "UiAssign", "UiNotify", "UiInform", "UiChangeCreator", "UiSend", "UiSendToChild", "UiSendToFirstLevelChild",
+        .. MoreCodes, .. ClientCodes,
     ];
 
     public async Task<DocumentActionsPayload> Actions(DocumentActionsRequest req, CancellationToken ct)
@@ -23,15 +24,15 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
         var ids = req.DocumentIds.Distinct().ToList();
         if (ids.Count == 0) throw ApiException.BadRequest("Δεν έχει οριστεί έγγραφο.");
         if (ids.Count > 200) throw ApiException.BadRequest("Έως 200 έγγραφα τη φορά.");
-        // v1 answers one document per call; a few in parallel.
+        if (req.Open && ids.Count > 1) throw ApiException.BadRequest("Ένα έγγραφο είναι ανοιχτό τη φορά.");
+        // One document per call; a few in parallel.
         using var gate = new SemaphoreSlim(6);
         var tasks = ids.Select(async id =>
         {
             await gate.WaitAsync(ct);
             try
             {
-                var r = await mobile.Get(id, req.GroupId, ct);
-                return new DocumentActions(id, r.CanSee ? r.Actions : []);
+                return new DocumentActions(id, req.Open ? await actions.OfOpen(id, req.GroupId, ct) : await actions.OfSelected(id, req.GroupId, ct));
             }
             finally
             {
@@ -52,8 +53,8 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
             return new ActionForm { Code = code, Title = code, Submit = "", Classic = "Η ενέργεια γίνεται ακόμη στο κλασικό UI." };
 
         var max = await settings.Int("MaxCommentLength", 1000, ct);
-        ActionField Comment(bool required = false, string? message = null) =>
-            new() { Kind = "comment", Key = "Comment", Label = "Σχόλιο", MaxLength = max, Required = required ? true : null, RequiredMessage = message };
+        ActionField Comment(bool required = false, string? message = null, string? value = null) =>
+            new() { Value = value, Kind = "comment", Key = "Comment", Label = "Σχόλιο", MaxLength = max, Required = required ? true : null, RequiredMessage = message };
         var type = await db.Scalar<int>("SELECT IdDocumentType FROM Document.Document WHERE IdDocument = @first", new { first }, ct);
 
         switch (code)
@@ -96,7 +97,7 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
                 return new ActionForm
                 {
                     Code = code, Title = "Διαγραφή", Submit = "Διαγραφή", Danger = true, Fields = [],
-                    Message = "Προσοχή. Μετά την ολοκλήρωση αυτής της ενέργειας, το έγγραφο θα διαγραφεί οριστικά από τον κατάλογο εγγράφων.",
+                    Message = "Προσοχή. Με την ολοκλήρωση της ενέργειας, το έγγραφο θα διαγραφεί από τον κατάλογο εγγράφων.",
                     Warnings = copy.Status == 3 ? ["Σας ενημερώνουμε οτι το έγγραφο έχει διακινηθεί εξωτερικά ή εσωτερικά. Επιθυμείτε να προχωρήσετε στην ενέργεια?"] : null,
                 };
             case "UiUnAssign":
@@ -209,7 +210,8 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
                 };
             }
         }
-        throw ApiException.BadRequest("Άγνωστη ενέργεια.");
+        if (ClientCodes.Contains(code)) return await ClientForm(code, groupId, first, max, ct);
+        return await MoreForm(code, groupId, documentIds, copy, type, Comment, ct);
     }
 
     private async Task<ActionForm> ReturnIncoming(ActionField comment, CancellationToken ct) => new()
@@ -385,6 +387,8 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
         if (ids.Count > 1 && !V1Mobile.Mass.Contains(req.Code)) throw ApiException.BadRequest("Η ενέργεια δεν γίνεται μαζικά.");
         Require(req.Code, req.Values);
 
+        var protocol = req.Code == "UiForwardForProcessing" ? await ProtocolGroup(req.GroupId, ct) : Classic.ProtocolGroup;
+
         var results = new List<ActionResult>();
         foreach (var id in ids)
         {
@@ -392,8 +396,10 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
             {
                 var doc = await db.First<RunDocRow>("SELECT IdDocumentType, IdCreatedByUser FROM Document.Document WHERE IdDocument = @id", new { id }, ct)
                           ?? throw new ApiException("Το έγγραφο δεν βρέθηκε.");
-                var fields = ActionFields(req.Code, req.Values, doc.IdDocumentType, doc.IdCreatedByUser);
-                var r = await writer.Action(req.GroupId, id, req.Code, fields, ct);
+                var fields = ClientCodes.Contains(req.Code)
+                    ? ClientFields(req.Code, await FormPage(req.Code, req.GroupId, id, ct), req.Values)
+                    : ActionFields(req.Code, req.Values, doc.IdDocumentType, doc.IdCreatedByUser, protocol);
+                var r = await writer.Action(req.GroupId, id, req.Code, fields, ct, ownPath: SendForCodes.Contains(req.Code));
                 results.Add(new ActionResult { DocumentId = id, Success = r.Success, Message = r.Message });
             }
             catch (ApiException e) when (e.Status != System.Net.HttpStatusCode.Unauthorized)
@@ -413,13 +419,13 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
             "UiSend" or "UiSendToChild" or "UiSendToFirstLevelChild" when RazorFields.List<PersonValue>(v, "Groups").Count == 0 => "Παρακαλώ επιλέξτε τουλάχιστον έναν αποδέκτη.",
             "UiCancel" when string.IsNullOrWhiteSpace(RazorFields.Text(v, "Comment")) => "Η ενέργεια της ακύρωσης απαιτεί αιτιολόγηση.",
             "UiChangeCreator" when RazorFields.List<PersonValue>(v, "CreatedBy").All(p => p.UserId is null) => "Επιλέξτε καταχωριστή.",
-            _ => null,
+            _ => MoreMissing(code, v),
         };
         if (missing is not null) throw new ApiException(missing);
     }
 
     /// <summary>The fields of UiActions/UiViewDoc/{code}.cshtml.</summary>
-    internal static RazorFields ActionFields(string code, Dictionary<string, JsonElement> v, int documentType, int? createdBy)
+    internal static RazorFields ActionFields(string code, Dictionary<string, JsonElement> v, int documentType, int? createdBy, int protocolGroup = Classic.ProtocolGroup)
     {
         const string P = Classic.Params;
         var f = new RazorFields();
@@ -487,7 +493,8 @@ public sealed class ActionsService(V1Mobile mobile, V1Client v1, ClassicWriter w
                 f.Add(P + "Kinisi.Comments", comment);
                 break;
             default:
-                throw ApiException.BadRequest("Άγνωστη ενέργεια.");
+                MoreFields(f, code, v, comment, protocolGroup);
+                break;
         }
         return f;
     }

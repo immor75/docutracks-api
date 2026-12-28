@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Docutracks.Api.Documents;
 
 // Console tests (nuget.org is not reachable for xunit): `dotnet run --project tests/Docutracks.Api.Tests`.
@@ -55,6 +56,48 @@ const string P = "ActionContext.Current.Parameters.";
     var f = ActionsService.ActionFields("UiChangeCreator", V(new { CreatedBy = new[] { new { UserId = 8, GroupId = 3 } }, CreatedForGroup = new[] { new { GroupId = 9 } } }), 2, 5).Fields;
     Check("UiChangeCreator: user, its group, issuing group",
         J(f[P + "CreatedBy.CreatedBy"]) == "8" && J(f[P + "CreatedByGroup.CreatedByGroup"]) == "3" && J(f[P + "CreatedForGroup.CreatedForGroup"]) == "9");
+}
+
+/* ---------- drafts, opinion, protocol, publication ---------- */
+{
+    Dictionary<string, List<string>> F(string code, object values, int group = 1) => ActionsService.ActionFields(code, V(values), DocumentType.Outgoing, 5, group).Fields;
+    var user = new[] { new { UserId = 11, GroupId = 4 } };
+    var pdf = new[] { new { TempId = "t1", Name = "a.pdf", Size = 1, IsPdf = true } };
+
+    var sign = F("UiSendToSign", new { });
+    Check("UiSendToSign: kind SEND, energeia SIGNATURE", J(sign[P + "Kinisi.Kinds.Id"]) == "2" && J(sign[P + "Kinisi.EnergeiaTypes.Id"]) == "1");
+    Check("UiAssignSxedio: plain user id", J(F("UiAssignSxedio", new { Assignee = user })[P + "Kinisi.UserReceiver.Id"]) == "11");
+    var consult = F("UiAssignForConsult", new { Assignee = user, ExtraAssignees = new[] { new { UserId = 12, GroupId = 4 } }, Comment = "c" });
+    Check("UiAssignForConsult: main, extra, kind", J(consult[P + "Kinisi.UserReceivers.Id"]) == "11-4" && J(consult[P + "Kinisi.SecondaryChargeReceivers.Id"]) == "12-4" && J(consult[P + "Kinisi.Kinds.Id"]) == "2");
+    var opinion = F("UiRegisterConsult", new { Decision = 0, Comment = "ok", Files = new object[] { new { FileId = 9, Name = "x", Size = 1, IsPdf = false }, new { TempId = "t2", Name = "y", Size = 1, IsPdf = false } } });
+    Check("UiRegisterConsult: decision 0, kept and new files", J(opinion[P + "ConsultGroupDecision.Decision"]) == "0"
+        && J(opinion["CurrentDocument.AdditionalFilesForPost.Id"]) == "9" && J(opinion["CurrentDocument.AdditionalFilesForPost.Id.new"]) == "t2");
+    Check("UiSendForApproval: kind APPROVE", J(F("UiSendForApproval", new { Users = user })[P + "Kinisi.Kinds.Id"]) == "8");
+    Check("UiForwardMainProtocol: always group 1", J(F("UiForwardMainProtocol", new { }, 33)[P + "Kinisi.GroupReceivers.Id"]) == "1");
+    var forward = F("UiForwardForProcessing", new { Comment = "x" }, 33);
+    Check("UiForwardForProcessing: protocol of the group, FORWARD", J(forward[P + "Kinisi.GroupReceivers.Id"]) == "33" && J(forward[P + "Kinisi.EnergeiaTypes.Id"]) == "10" && J(forward[P + "Kinisi.Kinds.Id"]) == "7");
+    var add = F("UiAddDoc", new { File = pdf, ExternallySigned = true });
+    Check("UiAddDoc: new file, externally signed", J(add[P + "File.File.Id.new"]) == "t1" && J(add[P + "ExternallySignedFile.Signed"]) == "true");
+    var kimdis = F("UiKimdisPublish", new { Code = " 26AWRD1 ", Status = 1, Date = "2026-03-02" });
+    Check("UiKimdisPublish: ΑΔΑΜ, status, el-GR date", J(kimdis[P + "Adam.Adam"]) == "26AWRD1" && J(kimdis[P + "Kimdis.IsPublished"]) == "true" && J(kimdis[P + "Kimdis.Date"]) == "02/03/2026");
+    var fek = F("UiNationalPrintHousePublish", new { Code = "Β 4652/2025", Status = (int?)null, Date = (string?)null });
+    Check("UiNationalPrintHousePublish: nothing chosen posts no status or date", !fek.ContainsKey(P + "NPH.IsPublished") && !fek.ContainsKey(P + "NPH.Date") && J(fek[P + "OGG.OGG"]) == "Β 4652/2025");
+    Check("UiDiavgeiaPublish: attachments only when chosen", F("UiDiavgeiaPublish", new { Attachments = false }).Count == 0
+        && J(F("UiDiavgeiaPublish", new { Attachments = true })[P + "ShouldUploadDiavgeiaAttachments.DiavgeiaAttachments"]) == "true");
+    var ada = F("UiDiavgeiaPublish", new { Code = "ΨΘ4", Date = "2026-03-02" });
+    Check("UiDiavgeiaPublish via ΚΗΜΔΗΣ: ΑΔΑ and date", J(ada[P + "ADA.ADA"]) == "ΨΘ4" && J(ada[P + "DIAVGEIA.IsPublished"]) == "true" && J(ada[P + "DIAVGEIA.Date"]) == "02/03/2026");
+
+    string? M(string code, object values) => ActionsService.MoreMissing(code, V(values));
+    Check("missing: ΚΗΜΔΗΣ needs ΑΔΑΜ and date only when published", M("UiKimdisPublish", new { Code = "", Status = 0 }) is null
+        && M("UiKimdisPublish", new { Code = "", Status = 1 }) is not null && M("UiKimdisPublish", new { Code = "x", Status = 1 }) is not null);
+    Check("missing: no future date, today allowed", M("UiKimdisPublish", new { Code = "x", Status = 1, Date = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd") }) is not null
+        && M("UiKimdisPublish", new { Code = "x", Status = 1, Date = DateTime.Today.ToString("yyyy-MM-dd") }) is null);
+    Check("missing: external signatures need a PDF", M("UiAddDoc", new { File = new[] { new { TempId = "t", Name = "a.docx", Size = 1, IsPdf = false } }, ExternallySigned = true }) is not null
+        && M("UiAddDoc", new { File = pdf, ExternallySigned = true }) is null && M("UiAddDoc", new { }) is not null);
+
+    var tree = System.Text.Json.Nodes.JsonNode.Parse("""[{"Id":1,"Users":[{"Id":5}],"SubGroups":[{"Id":2,"Users":[{"Id":5},{"Id":6}],"SubGroups":[]},{"Id":3,"Users":[{"Id":6}],"SubGroups":[]}]}]""")!;
+    Check("WithUsers: role is per group, empty groups go",
+        ActionsService.WithUsers(tree, [(5, 2)]).Node!.ToJsonString() == """[{"Id":1,"Users":[],"SubGroups":[{"Id":2,"Users":[{"Id":5}],"SubGroups":[]}]}]""");
 }
 
 /* ---------- register ---------- */
@@ -132,6 +175,83 @@ const string P = "ActionContext.Current.Parameters.";
     var steps = RegisterService.ParseChain(inputs);
     Check("chain: steps with type, user and group",
         steps.Count == 3 && steps[0].Type == 3 && steps[0].UserId == 5 && steps[0].GroupId == 2 && steps[1].Type == 2 && steps[1].GroupId == 7 && steps[2].Type == 1);
+}
+
+/* ---------- available actions, from the classic page ---------- */
+{
+    const string page = """
+        <a href="/el/Document/2/UiViewDoc/UiUnAssign/7" class="t-btn uiaction UiUnAssign uiaction-child" title = ""><span>Αποχρέωση</span></a>
+        <a class='t-btn uiaction UiFreeze uiaction-child disabled' title='Δεν επιτρέπεται &gt; εδώ. System.Exception: x'><span>Πάγωμα</span></a>
+        <a class='t-btn uiaction UiSendForOrgDefinition uiaction-child hiddenbyrequest' title=''><span>Χαρακτηρισμός</span></a>
+        <a title="" class="t-btn uiaction UiPolitisUpdate uiaction-child hiddenbyrequest hiddenbytoggle" href='#'><span> Ενημέρωση &amp; politis </span></a>
+        <a class="t-btn uiaction UiUnAssign uiaction-child"><span>Διπλό</span></a>
+        <a href="#" class="other">Άλλο</a>
+        """;
+    var all = ClassicActions.Parse(page, massOnly: false);
+    Check("actions page: codes, hidden and repeated left out", string.Join("|", all.Select(a => a.Code)) == "UiUnAssign|UiFreeze|UiPolitisUpdate", string.Join("|", all.Select(a => a.Code)));
+    Check("actions page: name, enabled, reason", all[0] is { Enabled: true, Name: "Αποχρέωση", Mass: true } && all[1] is { Enabled: false, Reason: "Δεν επιτρέπεται > εδώ." } && all[2].Name == "Ενημέρωση & politis");
+    Check("actions page: only mass actions for a selection", ClassicActions.Parse(page, massOnly: true).Single().Code == "UiUnAssign");
+}
+
+/* ---------- politis.gov.gr, site, Κοινωφελείς ---------- */
+{
+    const string N = P + "PolitisUpdate.";
+    const string register = $"""
+        <input type="hidden" id="politis-ProcedureId" name="{N}ProcedureId" value="12" data-initial-text="Άδεια &amp; βεβαίωση" />
+        <input type="radio" name="{N}SubjectType" value="NATURAL" checked="checked" /><input type="radio" name="{N}SubjectType" value="LEGAL" />
+        <select name="{N}SubjectIdKind"><option value="AFM" >ΑΦΜ</option><option value="AMKA" selected="selected">ΑΜΚΑ</option><option value="ADT">ΑΔΤ</option><option value="PA">ΠΑ</option></select>
+        <input type="text" name="{N}SubjectIdValue" value="" /><input type="text" name="{N}LegalEntityAfm" value="" />
+        <input type="text" name="{N}EstimatedCompletion" value="05/02/2027" /><input type="checkbox" name="{N}DocsComplete" value="true" checked="checked" />
+        """;
+    var form = PolitisForm.Build(register, 1000);
+    Check("politis new: fields", string.Join("|", form.Fields.Select(x => x.Key)) == "Procedure|SubjectType|SubjectIdKind|SubjectIdValue|LegalEntityAfm|EstimatedCompletion|DocsComplete", string.Join("|", form.Fields.Select(x => x.Key)));
+    Check("politis new: values of the page", form.Fields[0].Value is LookupItem { Id: 12, Label: "Άδεια & βεβαίωση" } && form.Fields[2].Value is 2 && form.Fields[5].Value is "2027-02-05" && form.Fields[6].Value is true);
+    var tomorrow = DateTime.Today.AddDays(1);
+    var f = PolitisForm.Fields(register, V(new { Procedure = new { Id = 12, Label = "x" }, SubjectType = 1, SubjectIdKind = 1, SubjectIdValue = "090000045", EstimatedCompletion = tomorrow.ToString("yyyy-MM-dd"), DocsComplete = false })).Fields;
+    Check("politis new: posted as the form", J(f[N + "Posted"]) == "true" && J(f[N + "ProcedureId"]) == "12" && J(f[N + "SubjectType"]) == "NATURAL" && J(f[N + "SubjectIdKind"]) == "AFM"
+        && J(f[N + "SubjectIdValue"]) == "090000045" && J(f[N + "EstimatedCompletion"]) == tomorrow.ToString("dd'/'MM'/'yyyy") && J(f[N + "DocsComplete"]) == "false" && !f.ContainsKey(N + "Stage"));
+    string? Refused(string html, object values)
+    {
+        try { PolitisForm.Fields(html, V(values)); return null; } catch (Exception e) { return e.Message; }
+    }
+    Check("politis new: bad ΑΦΜ refused", Refused(register, new { Procedure = new { Id = 12 }, SubjectType = 2, LegalEntityAfm = "123456789" }) == "Το ΑΦΜ δεν είναι έγκυρο.");
+    Check("politis new: procedure required", Refused(register, new { SubjectType = 1 }) == "Η διαδικασία είναι υποχρεωτική.");
+    Check("identifiers", PolitisForm.IsAfm("090000045") && !PolitisForm.IsAfm("000000000") && PolitisForm.IsAmka("01018000008") && !PolitisForm.IsAmka("01138000008")
+        && PolitisForm.InvalidId("ADT", "ό,τι") is null && PolitisForm.InvalidId("PA", "αβ-Α 090000045") is null && PolitisForm.InvalidId("PA", "ΑΒ1090000045") is not null);
+
+    const string existing = $"""
+        <div class="row"><span class="k">Αριθμός Υπόθεσης:</span> <span class="v">P-55</span></div>
+        <input type="text" name="{N}EstimatedCompletion" value="" /><input type="checkbox" name="{N}DocsComplete" value="true" />
+        <label class="politis-stage selected" data-stage="RECEIVED" data-terminal="false"><input type="radio" name="{N}Stage" value="RECEIVED" checked="checked" /><span class="name">Παραλήφθηκε</span><span class="code"> · Τρέχον</span></label>
+        <label class="politis-stage" data-stage="FORWARDED" data-terminal="false"><input type="radio" name="{N}Stage" value="FORWARDED" /><span class="name">Προωθήθηκε</span></label>
+        <label class="politis-stage terminal" data-stage="COMPLETED" data-terminal="true"><input type="radio" name="{N}Stage" value="COMPLETED" /><span class="name">Διεκπεραιώθηκε</span></label>
+        <select id="politis-internal-group"><option value=""></option><option value="41" data-hrms-code="777" data-group-name="Τμήμα Α">Τμήμα Α (777)</option></select>
+        <input type="text" name="{N}TransferTargetPhoreaId" value="1000" readonly="readonly" /><input type="text" name="{N}TransferTargetUnitName" value="Φορέας" />
+        <script>var storedInterServiceComment = "Παλιό \"σχόλιο\"";</script>
+        """;
+    form = PolitisForm.Build(existing, 1000);
+    Check("politis stage: summary, stages, stored comment", form.Fields[0].Items!.Single() is { Label: "Αριθμός Υπόθεσης", Value: "P-55" } && form.Fields.First(x => x.Key == "Stage") is { Value: 1, Options.Count: 3 }
+        && form.Fields.First(x => x.Key == "InterServiceComment").Value is "Παλιό \"σχόλιο\"");
+    f = PolitisForm.Fields(existing, V(new { Stage = 2, Target = 1, InternalGroup = 41, UnitPhone = "210", UnitEmail = "a@b.gr", CitizenComment = "ok" })).Fields;
+    Check("politis stage: forwarded inside", J(f[N + "Stage"]) == "FORWARDED" && J(f[N + "TransferTargetIsInternal"]) == "true" && J(f[N + "TransferTargetPhoreaId"]) == "1000"
+        && J(f[N + "TransferTargetOrganicUnitCode"]) == "777" && J(f[N + "TransferTargetOrganicUnitName"]) == "Τμήμα Α");
+    f = PolitisForm.Fields(existing, V(new { Stage = 3, UnitPhone = "210" })).Fields;
+    Check("politis stage: no target fields for other stages", J(f[N + "Stage"]) == "COMPLETED" && !f.Keys.Any(k => k.Contains("Transfer")));
+    Check("politis stage: target required when forwarded", Refused(existing, new { Stage = 2, Target = 2, PhoreaId = "9" }) == "Συμπληρώστε όλα τα υποχρεωτικά στοιχεία προορισμού.");
+    var procedures = PolitisForm.ProcedureItems(JsonNode.Parse("""[{"id":5,"text":"Α (1)","defaultEstimatedDays":10},{"id":6,"text":"Β","defaultEstimatedDays":0}]"""), new DateTime(2027, 1, 1));
+    Check("politis: procedure proposes the date", procedures[0].Sets!["EstimatedCompletion"] == "2027-01-11" && procedures[1].Sets is null);
+
+    var send = $"""<input type='hidden' name='{P}Kinisi.GroupReceivers.Id' value='9' /><input type='hidden' name='{P}Kinisi.EnergeiaTypes.Id' value='20' /><input type="hidden" name="{P}Kinisi.Kinds.Id" value="5" />""";
+    f = ActionsService.ClientFields("UiSendForSitePublish", send, V(new { })).Fields;
+    Check("send for publication: receiver of the page", J(f[P + "Kinisi.GroupReceivers.Id"]) == "9" && J(f[P + "Kinisi.EnergeiaTypes.Id"]) == "20" && J(f[P + "Kinisi.Kinds.Id"]) == "5");
+    Check("site: no fields by default", ActionsService.SitePublishForm("<form></form>").Fields.Count == 0 && ActionsService.ClientFields("UiSitePublish", "<form></form>", V(new { })).Fields.Count == 0);
+    const string aegean = """
+        <select id="x" name="CurrentDocument.AegeanUniversityIsland"><option value="">-- Επιλέξτε --</option><option value="1">Λέσβος</option></select>
+        <select name="CurrentDocument.AegeanUniversityAnnouncementType"><option value="54">Γενική</option><option value="55">Θέσεις</option></select>
+        <textarea name="CurrentDocument.AegeanUniversityFileDescription"></textarea>
+        """;
+    f = ActionsService.ClientFields("UiSitePublish", aegean, V(new { Island = 1 })).Fields;
+    Check("site: University of the Aegean", ActionsService.SitePublishForm(aegean).Fields.Count == 3 && J(f["CurrentDocument.AegeanUniversityIsland"]) == "1" && J(f["CurrentDocument.AegeanUniversityAnnouncementType"]) == "54");
 }
 
 /* ---------- v1 messages ---------- */

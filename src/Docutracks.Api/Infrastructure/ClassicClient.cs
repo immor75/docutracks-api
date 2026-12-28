@@ -22,6 +22,9 @@ public sealed partial class ClassicClient(HttpClient http, UserContext user, IOp
     public string Url(string controller, int groupId, string rest) =>
         $"{opt.Classic.Culture.Trim('/')}/{controller}/{groupId}/{rest.TrimStart('/')}";
 
+    /// <summary>`/{culture}/{path}`: the routes without a group.</summary>
+    public string Page(string path) => $"{opt.Classic.Culture.Trim('/')}/{path}";
+
     /* ---------- the result of a post ---------- */
 
     public sealed record PostResult(bool Success, int? EntityId, string? Message, string Html);
@@ -81,6 +84,18 @@ public sealed partial class ClassicClient(HttpClient http, UserContext user, IOp
             }
             return text;
         }
+    }
+
+    /// <summary>A page (or JSON) of the classic UI, as the user sees it.</summary>
+    public async Task<string> GetPage(string path, CancellationToken ct)
+    {
+        using var req = Request(HttpMethod.Get, path, null);
+        using var res = await Send(req, ct);
+        var html = await res.Content.ReadAsStringAsync(ct);
+        if (IsLogin(res, res.Headers.Location?.ToString(), html)) throw ApiException.Unauthorized();
+        if (!res.IsSuccessStatusCode)
+            throw new ApiException(ErrorMessage(html) ?? $"Το Docutracks απάντησε με σφάλμα ({(int)res.StatusCode}).");
+        return html;
     }
 
     public async Task<JsonNode?> PostJson(string path, IReadOnlyDictionary<string, List<string>> fields, CancellationToken ct)

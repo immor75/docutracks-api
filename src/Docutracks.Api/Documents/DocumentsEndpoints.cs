@@ -10,6 +10,7 @@ public static class DocumentsEndpoints
         .AddSingleton<TempFiles>()
         .AddScoped<ClassicWriter>()
         .AddScoped<V1Mobile>()
+        .AddScoped<ClassicActions>()
         .AddScoped<FiltersService>()
         .AddScoped<SearchService>()
         .AddScoped<ViewService>()
@@ -101,6 +102,12 @@ public static class DocumentsEndpoints
         {
             await access.Ensure(groupId, ct);
             return Envelope.Ok(await svc.ThematicFolders(groupId, search, ct));
+        });
+
+        g.MapGet("/lookup/{source}", async (string source, int groupId, string? search, IGroupAccess access, ActionsService svc, CancellationToken ct) =>
+        {
+            await access.Ensure(groupId, ct);
+            return Envelope.Ok(await svc.Lookup(source, search, ct));
         });
 
         /* ---------- signing (phase 7) ---------- */

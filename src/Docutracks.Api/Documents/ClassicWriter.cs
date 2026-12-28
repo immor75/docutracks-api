@@ -17,16 +17,18 @@ public sealed partial class ClassicWriter(ClassicClient classic, V1Client v1, Te
 
     /// <summary>
     /// A form of UiActions/UiViewDoc/{code}.cshtml: it is opened at `UiViewDoc/{code}/{id}` and posted to
-    /// `UiViewDoc/{id}` with `uiactionexec = code` (Html.Form("UiViewDoc/" + id), UIActionExecButtonForEntities).
+    /// `UiViewDoc/{id}` with `uiactionexec = code` (Html.Form("UiViewDoc/" + id), UIActionExecButtonForEntities);
+    /// `ownPath`: the few forms posted to `{code}/{id}` instead.
     /// </summary>
-    public async Task<Outcome> Action(int groupId, int documentId, string code, RazorFields fields, CancellationToken ct)
+    public async Task<Outcome> Action(int groupId, int documentId, string code, RazorFields fields, CancellationToken ct, bool ownPath = false)
     {
         await CreateContacts(groupId, fields, ct);
         var files = Files(fields);
         fields.Add("uiactionexec", code).Add("uiactionsuccess", "UiViewDoc");
         var r = await classic.Post(
-            classic.Url("Document", groupId, $"UiViewDoc/{documentId}"), fields.Fields, files,
+            classic.Url("Document", groupId, ownPath ? $"{code}/{documentId}" : $"UiViewDoc/{documentId}"), fields.Fields, files,
             classic.Url("Document", groupId, $"UiViewDoc/{code}/{documentId}"), ct);
+        if (r.Success) temp.Delete(files.Select(f => Path.GetFileName(f.Path)));
         return new Outcome(r.Success, documentId, r.Success ? r.Message : r.Message ?? "Η ενέργεια δεν ολοκληρώθηκε.");
     }
 
