@@ -55,6 +55,21 @@ browser ──/api/v2/documents/...──► .NET 8 service
 
 Υποθέσεις: `/api/v2/folders/**` και `/api/v2/folder-types/**` προωθούν αυτούσια στα υπάρχοντα `/services/v2/folders/*` και `/services/v2/folder-types/*` του FoldersModule, ώστε ο client να έχει μία βάση.
 
+### «Ο φάκελός μου»
+
+Συμβόλαια: `docs/personal-folders-api.md` του `docutracks-angular-ui`. Βάση `/api/v2/personal-folders/`, κώδικας στο `PersonalFolders/`.
+
+| Endpoint | Πηγή |
+| --- | --- |
+| `GET tree`, `{id}/items`, `search`, `{id}/share` | SQL. Οι φάκελοι του χρήστη, όσοι του έχουν κοινοποιηθεί και οι κεντρικοί, με όσα βρίσκονται κάτω από αυτούς (`Folder.FolderRelation`)· τα δικαιώματα βγαίνουν στο `FolderTree` |
+| `POST create` | `PersonalFoldersModule_UiNew` σε δύο POST, όπως η κλασική σελίδα (το πρώτο αφήνει την κατηγορία στο session)· μετά `UpdateFoldersRelations` για τη θέση του |
+| `POST rename`, `documents/*` | η φόρμα `PersonalFoldersModule_UiEdit/{id}`. Στα έγγραφα στέλνεται όλη η νέα λίστα με `DocumentsSet=true`, μία αποθήκευση ανά φάκελο. Η μετακίνηση βάζει πρώτα στον προορισμό και μετά αφαιρεί |
+| `POST move` | `PersonalFoldersModuleHelper/UpdateFoldersRelations`. **Δεν ελέγχει δικαιώματα**, άρα τα ελέγχει το `FolderTree` πριν από την κλήση |
+| `POST share` | `PersonalFoldersModuleHelper/ShareFolder` |
+| `POST delete` | `services/v2/folders/action/` με `FoldersModule_UiDelete`, από τους υποφακέλους προς τα πάνω, αφού βγουν τα έγγραφα |
+
+Δύο ταυτόχρονες αλλαγές στα έγγραφα του ίδιου φακέλου: ισχύει η τελευταία λίστα που αποθηκεύτηκε, όπως και στην κλασική φόρμα.
+
 ## Εγγραφές: η φόρμα του κλασικού UI
 
 Οι ενέργειες του Docutracks παίρνουν typed παραμέτρους (`IList<BaseUser>`, `Kinisi`, `ExtendedDocument`) που φτιάχνει ο `DocumentModelBinder` από τη φόρμα· το v1 `/document/action` με `Dictionary<string, object>` δεν αρκεί. Αντί να γραφτεί κώδικας στο solution, το API στέλνει την ίδια τη φόρμα:
@@ -102,4 +117,4 @@ browser ──/api/v2/documents/...──► .NET 8 service
 
 ## Τεστ
 
-`dotnet run --project tests/Docutracks.Api.Tests`: η μετάφραση των τιμών στα πεδία των φορμών του Razor και η ανάγνωση των απαντήσεών του (redirect, μήνυμα σφάλματος, token, διάγραμμα υπογραφών). Χωρίς βάση και χωρίς v1· οι εγγραφές δοκιμάζονται σε test server (βλ. `docs/deploy.md`).
+`dotnet run --project tests/Docutracks.Api.Tests`: η μετάφραση των τιμών στα πεδία των φορμών του Razor και η ανάγνωση των απαντήσεών του (redirect, μήνυμα σφάλματος, token, διάγραμμα υπογραφών), και οι κανόνες των προσωπικών φακέλων (`FolderTree`). Χωρίς βάση και χωρίς v1· οι εγγραφές δοκιμάζονται σε test server (βλ. `docs/deploy.md`).

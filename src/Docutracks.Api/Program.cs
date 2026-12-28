@@ -2,6 +2,7 @@ using Microsoft.Extensions.Caching.Memory;
 using System.Net;
 using Docutracks.Api.Documents;
 using Docutracks.Api.Folders;
+using Docutracks.Api.PersonalFolders;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -54,6 +55,7 @@ builder.Services.AddScoped(sp => new ClassicClient(
     sp.GetRequiredService<IHostEnvironment>()));
 builder.Services.AddDocuments();
 builder.Services.AddFolders();
+builder.Services.AddPersonalFolders();
 
 var app = builder.Build();
 
@@ -67,6 +69,7 @@ app.MapGet("/health", () => Results.Ok(new { Status = "ok" }));
 var v2 = app.MapGroup("/v2");
 v2.MapDocuments();
 v2.MapFolders();
+v2.MapPersonalFolders();
 
 app.Run();
 

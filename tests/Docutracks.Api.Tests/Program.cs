@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Docutracks.Api.Documents;
+using Docutracks.Api.PersonalFolders;
 
 // Console tests (nuget.org is not reachable for xunit): `dotnet run --project tests/Docutracks.Api.Tests`.
 var failed = 0;
@@ -418,6 +419,45 @@ Check("Sort: only IssueDate asc needs work",
     }
     Check("Sort: ascending pages from newest-first pages", bad.Count == 0, string.Join(", ", bad));
     Check("Sort: a window spans at most two v1 pages", SearchService.AscendingWindow(41, 1, 20).Count == 2 && SearchService.AscendingWindow(40, 1, 20).Count == 1);
+}
+
+/* ---------- personal folders ---------- */
+{
+    FolderRow Mine(int id, string name) => new() { Id = id, Name = name, TypeInstanceId = 7, IsCreator = true, IsAssignee = true };
+    FolderRow Other(int id, string name, bool access = false) => new() { Id = id, Name = name, TypeInstanceId = 7, HasAccess = access };
+    RelationRow In(int child, int parent) => new() { ChildId = child, ParentId = parent };
+    FolderTree Tree(bool central = true) => new(
+        [Mine(1, "Α"), Mine(2, "Β"), Mine(3, "Γ"), Other(4, "ξένος μέσα στον δικό μου"), Other(10, "Κοινός", access: true), Other(11, "μέσα στον κοινό"), Mine(12, "δικός μου στον κοινό"),
+         new() { Id = 20, Name = "Κεντρικός", IsCentral = true, IsCreator = true, IsAssignee = true }, Mine(30, "α")],
+        [In(2, 1), In(3, 2), In(4, 2), In(11, 10), In(12, 10), In(3, 1), In(1, 3), In(30, 99)], central);
+    var t = Tree();
+    Check("folders: one parent, the first; no loops; an unseen parent is the top", t.ParentOf(3) == 2 && t.ParentOf(1) is null && t.ParentOf(30) is null);
+    Check("folders: roots", t.RootOf(4) == Roots.Personal && t.RootOf(12) == Roots.Shared && t.RootOf(11) == Roots.Shared && t.RootOf(20) == Roots.Central);
+    Check("folders: edit through a shared parent, not through one's own", t.CanEdit(11) && t.CanEdit(3) && !t.CanEdit(4));
+    Check("folders: central only for administrators under the setting", t.CanEdit(20) && !Tree(false).CanEdit(20) && !Tree(false).CanDelete(20) && !Tree(false).CanCreateCentral);
+    Check("folders: share", t.CanShare(1) && !t.CanShare(20) && !t.CanShare(10));
+    Check("folders: move", t.MoveProblem(3, 1) is null && t.MoveProblem(2, null) is null);
+    Check("folders: move not into itself or below", t.MoveProblem(1, 3) is not null && t.MoveProblem(1, 1) is not null);
+    Check("folders: move not to another root, nor where it is", t.MoveProblem(3, 10) is not null && t.MoveProblem(3, 20) is not null && t.MoveProblem(3, 2) is not null);
+    Check("folders: another's folder does not leave the shared one", t.MoveProblem(11, null) is not null && t.MoveProblem(11, 12) is null);
+    Check("folders: no right, no move", t.MoveProblem(4, 1) == FolderTree.NoRight && t.MoveProblem(3, 4) == FolderTree.NoRight && t.MoveProblem(999, 1) == FolderTree.Missing);
+    Check("folders: names", t.NameProblem("α", null, Roots.Personal) is not null && t.NameProblem("Α", null, Roots.Personal, 1) is not null && t.NameProblem("Β", null, Roots.Personal) is null && t.NameProblem("", 1, Roots.Personal) is not null);
+    Check("folders: delete bottom up", t.BottomUp(10).SequenceEqual([11, 12, 10]) && t.DeleteProblem(3) is null);
+    Check("folders: delete stops at another's subfolder", t.DeleteProblem(1) is { } why && why.Contains("ξένος") && t.DeleteProblem(11) is not null);
+
+    var row = new FolderRow { Id = 1, Name = "Α", TypeInstanceId = 7 };
+    FiledRow D(int copy, int doc, int kind = 5, int? tag = null) => new() { CopyId = copy, DocumentId = doc, KindId = kind, TagId = tag };
+    var f = ClassicFolders.DocumentFields(row, [D(100, 1, 5, 8), D(100, 1, 5, 9), D(200, 2, 0)]).Fields;
+    Check("folders: the whole list of documents, with their tags", J(f["CurrentFolder.FolderDocuments.Id"]) == "100,5|200,0" && J(f["CurrentFolder.FolderDocuments.Tags.Id"]) == "100,5,8|100,5,9" && J(f["DocumentsSet"]) == "true");
+    Check("folders: an empty folder still posts its list", J(ClassicFolders.DocumentFields(row, []).Fields["CurrentFolder.FolderDocuments.Id"]) == "");
+    var rename = ClassicFolders.RenameFields(row, "Νέο").Fields;
+    Check("folders: rename touches nothing else", J(rename["CurrentFolder.FolderName"]) == "Νέο" && !rename.Keys.Any(k => k.EndsWith("Set") || k == "UpdateMetadata"));
+    Check("folders: helper answers", ClassicFolders.Result("""{"Result":"OK"}""") == "OK" && ClassicFolders.Result("<html>") is null);
+
+    var known = new Dictionary<int, int> { [101] = 1, [300] = 3, [301] = 3 };
+    var (next, change) = PersonalFoldersService.Adding([D(100, 1)], [101, 300, 301, 400], known, 5, "Α");
+    Check("folders: a document is filed once, whichever copy", J(change.Done.Select(x => $"{x}").ToList()) == "300" && J(change.Failed.Select(x => $"{x.Id}").ToList()) == "101|301|400" && next.Count == 2 && next[1].KindId == 5);
+    Check("folders: search text is not a pattern", PersonalFoldersService.Like("5%_[~") == "%5~%~_~[~~%");
 }
 
 Console.WriteLine(failed == 0 ? "All passed." : $"{failed} failed.");
