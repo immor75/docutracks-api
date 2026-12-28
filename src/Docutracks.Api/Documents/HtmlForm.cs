@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Docutracks.Api.Documents;
@@ -58,6 +60,81 @@ internal static partial class HtmlForm
             var label = Text(Inner(inner, o));
             return new SelectItem(o["value"] ?? label, label, o.Has("selected"), o);
         }).ToList();
+    }
+
+    /* ---------- inline scripts ---------- */
+
+    /// <summary>
+    /// The arguments of a call in a script, as written: `start` is just after the opening parenthesis.
+    /// Commas inside strings, objects and nested calls do not split.
+    /// </summary>
+    public static List<string> Arguments(string script, int start)
+    {
+        var list = new List<string>();
+        var (depth, from) = (0, start);
+        char? quote = null;
+        for (var i = start; i < script.Length; i++)
+        {
+            var c = script[i];
+            if (quote is not null)
+            {
+                if (c == '\\') i++;
+                else if (c == quote) quote = null;
+                continue;
+            }
+            if (c is '"' or '\'' or '`') quote = c;
+            else if (c is '(' or '[' or '{') depth++;
+            else if (c is ')' or ']' or '}')
+            {
+                if (depth-- > 0) continue;
+                if (script[from..i].Trim() is { Length: > 0 } last) list.Add(last);
+                return list;
+            }
+            else if (c == ',' && depth == 0)
+            {
+                list.Add(script[from..i].Trim());
+                from = i + 1;
+            }
+        }
+        return [];
+    }
+
+    /// <summary>The JSON a script gives to a variable (`var name = …;`), or null.</summary>
+    public static JsonNode? Variable(string html, string name)
+    {
+        var m = Regex.Match(html, $@"\b{Regex.Escape(name)}\s*=\s*(?=[\[{{""\d\-tfn])");
+        if (!m.Success) return null;
+        var from = m.Index + m.Length;
+        // The value ends where a closing bracket, a comma or a semicolon stands outside strings and brackets.
+        var (depth, inString) = (0, false);
+        for (var i = from; i < html.Length; i++)
+        {
+            var c = html[i];
+            if (inString)
+            {
+                if (c == '\\') i++;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            else if (c is '[' or '{') depth++;
+            else if (c is ']' or '}') depth--;
+            else if (depth == 0 && (c is ';' or '\n' or '\r' or ',')) return Json(html[from..i]);
+        }
+        return null;
+    }
+
+    /// <summary>JSON written into a script; null when it is not JSON.</summary>
+    public static JsonNode? Json(string text)
+    {
+        try
+        {
+            return JsonNode.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     [GeneratedRegex("""<([a-zA-Z][a-zA-Z0-9]*|/[a-zA-Z][a-zA-Z0-9]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>""")] private static partial Regex AnyTag();

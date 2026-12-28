@@ -111,6 +111,26 @@ public sealed partial class ClassicClient(HttpClient http, UserContext user, IOp
         }
     }
 
+    /// <summary>A call the scripts of the classic UI make with a JSON body (numbers and lists bind the same in every culture).</summary>
+    public async Task<JsonNode?> PostBody(string path, object body, CancellationToken ct)
+    {
+        using var req = Request(HttpMethod.Post, path, null);
+        req.Content = new StringContent(System.Text.Json.JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
+        req.Headers.TryAddWithoutValidation("X-Requested-With", "XMLHttpRequest");
+        using var res = await Send(req, ct);
+        var text = await res.Content.ReadAsStringAsync(ct);
+        if (IsLogin(res, res.Headers.Location?.ToString(), text)) throw ApiException.Unauthorized();
+        if (!res.IsSuccessStatusCode) throw new ApiException(ErrorMessage(text) ?? $"Το Docutracks απάντησε με σφάλμα ({(int)res.StatusCode}).");
+        try
+        {
+            return JsonNode.Parse(text);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            throw new ApiException("Το Docutracks δεν απάντησε όπως αναμενόταν.");
+        }
+    }
+
     /// <summary>The page of a post that did not succeed, for the log (Files:TempPath/classic, last 50).</summary>
     private string? Keep(string path, int status, string? location, string html)
     {

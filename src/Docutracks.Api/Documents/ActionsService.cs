@@ -16,7 +16,7 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
     [
         "UiArchive", "UiUnArchive", "UiCancel", "UiDelete", "UiUnAssign", "UiReturn", "UiFreeze", "UiUnfreeze",
         "UiAssign", "UiNotify", "UiInform", "UiChangeCreator", "UiSend", "UiSendToChild", "UiSendToFirstLevelChild",
-        .. MoreCodes, .. ClientCodes,
+        .. MoreCodes, .. ClientCodes, .. SpecialCodes,
     ];
 
     public async Task<DocumentActionsPayload> Actions(DocumentActionsRequest req, CancellationToken ct)
@@ -119,7 +119,7 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
                     Message = "Είστε σίγουρος ότι θέλετε να επαναφέρετε το συγκεκριμένο έγγραφο;",
                 };
             case "UiReturn":
-                return type == DocumentType.Draft ? await ReturnDraft(first, Comment(), ct) : await ReturnIncoming(Comment(), ct);
+                return type == DocumentType.Draft ? await ReturnDraft(first, Comment, ct) : await ReturnIncoming(Comment(), ct);
             case "UiAssign":
             {
                 var tree = await OrgTree(groupId, ct);
@@ -183,12 +183,9 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
             {
                 var tree = code == "UiSend" ? await OrgTree(await RootGroup(ct), ct) : await OrgTree(groupId, ct);
                 if (code == "UiSendToFirstLevelChild") tree = Cut(tree, 1).Node ?? new JsonArray();
-                var hasExternalEmail = await db.Scalar<int>(
-                    """
-                    SELECT COUNT(1) FROM Document.DocumentContact dc
-                     INNER JOIN Contact.ContactInfo ci ON ci.IdContactInfo = dc.IdContactInfo
-                     WHERE dc.IdDocument = @first AND dc.IdContactRelation IN (1, 2) AND dc.IdContactInfo IS NOT NULL
-                    """, new { first }, ct) > 0;
+                // One outgoing document: the form may have external recipients too, and then an internal one is not always needed.
+                var page = WithMail(code, type, documentIds.Count) ? await FormPage(code, groupId, first, ct) : null;
+                var required = page is null || (!MailForm.Has(page) && MailForm.IsMandatory(page));
                 return new ActionForm
                 {
                     Code = code, Submit = "Αποστολή",
@@ -197,22 +194,24 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
                     [
                         new()
                         {
-                            Kind = "people", Key = "Groups", Label = "Αναζήτηση Εσωτερικού Αποδέκτη", Pick = "groups", Multi = true, Required = true,
+                            Kind = "people", Key = "Groups", Label = "Αναζήτηση Εσωτερικού Αποδέκτη", Pick = "groups", Multi = true, Required = required ? true : null,
                             RequiredMessage = "Παρακαλώ επιλέξτε τουλάχιστον έναν αποδέκτη.", Tree = GroupsOnly(tree),
                             PerItem = new PerItem { EnergeiaTypes = (await EnergeiaTypes(ct)).ToList(), DefaultEnergeiaType = 1, Urgent = true },
                         },
                         Comment(),
+                        .. page is null ? [] : MailForm.Fields(page, max),
+                        .. page is null ? Array.Empty<ActionField>() : [new() { Kind = "hidden", Key = "LastUpdatedAt", Value = HtmlForm.Value(page, "lastUpdatedAt") }],
                     ],
-                    // Outgoing with external recipients by e-mail (CustomEmail): the classic UI for now.
-                    Classic = type == DocumentType.Outgoing && hasExternalEmail
-                        ? "Το έγγραφο έχει εξωτερικούς αποδέκτες με e-mail· η αποστολή τους γίνεται ακόμη στο κλασικό UI."
-                        : null,
                 };
             }
         }
+        if (SpecialCodes.Contains(code)) return await SpecialForm(code, groupId, first, Comment(), ct);
         if (ClientCodes.Contains(code)) return await ClientForm(code, groupId, first, max, ct);
         return await MoreForm(code, groupId, documentIds, copy, type, Comment, ct);
     }
+
+    /// <summary>UiSend of one document the organisation issues: its page has the external recipients.</summary>
+    private static bool WithMail(string code, int type, int count) => code == "UiSend" && count == 1 && type is DocumentType.Outgoing or DocumentType.Supporting;
 
     private async Task<ActionForm> ReturnIncoming(ActionField comment, CancellationToken ct) => new()
     {
@@ -237,7 +236,7 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
     }
 
     /// <summary>Return of a draft (ReturnDraftTo): to the author (0) or to a signature already given.</summary>
-    private async Task<ActionForm> ReturnDraft(int id, ActionField comment, CancellationToken ct)
+    private async Task<ActionForm> ReturnDraft(int id, Func<bool, string?, string?, ActionField> comment, CancellationToken ct)
     {
         var author = await db.Scalar<string>(
             "SELECT NULLIF(LTRIM(RTRIM(ISNULL(u.Surname, '') + ' ' + ISNULL(u.Name, ''))), '') FROM Document.Document d LEFT JOIN Organization.OrgUser u ON u.IdOrgUser = d.IdAuthor WHERE d.IdDocument = @id",
@@ -258,10 +257,20 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
             Id = s.IdSignature, Label = s.Name ?? $"Υπογραφή {s.IdSignature}",
             Disabled = s.HasManager ? null : true, Reason = s.HasManager ? null : "Η υπηρεσία δεν έχει ενεργό προϊστάμενο.",
         }));
+        var mustComment = await settings.Bool("SetReturnDocumentCommentRequired", false, ct);
         return new ActionForm
         {
             Code = "UiReturn", Title = "Επιστροφή σχεδίου", Submit = "Επιστροφή",
-            Fields = [new() { Kind = "select", Key = "SignatureId", Label = "Υπογραφές", Required = true, Options = options, Value = 0 }, comment],
+            Fields =
+            [
+                new() { Kind = "select", Key = "SignatureId", Label = "Υπογραφές", Required = true, Options = options, Value = 0 },
+                comment(mustComment, mustComment ? "Γράψτε ένα σχόλιο για την επιστροφή." : null, null),
+                new()
+                {
+                    Kind = "files", Key = "InternalFiles", Label = "Συνημμένα Εσωτερικής Χρήσης", Multi = true, MaxSizeMb = await settings.Int("MaxUploadFileSizeInMb", 50, ct),
+                    Hint = "Τα βλέπουν μόνο όσοι χειρίζονται το σχέδιο. Προστίθενται σε όσα υπάρχουν ήδη.",
+                },
+            ],
         };
     }
 
@@ -385,7 +394,7 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
         if (ids.Count > 200) throw ApiException.BadRequest("Έως 200 έγγραφα τη φορά.");
         if (!WithForm.Contains(req.Code)) throw ApiException.BadRequest("Η ενέργεια δεν υποστηρίζεται από αυτό το endpoint.");
         if (ids.Count > 1 && !V1Mobile.Mass.Contains(req.Code)) throw ApiException.BadRequest("Η ενέργεια δεν γίνεται μαζικά.");
-        Require(req.Code, req.Values);
+        Require(req.Code, req.Values, ids.Count);
 
         var protocol = req.Code == "UiForwardForProcessing" ? await ProtocolGroup(req.GroupId, ct) : Classic.ProtocolGroup;
 
@@ -396,9 +405,26 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
             {
                 var doc = await db.First<RunDocRow>("SELECT IdDocumentType, IdCreatedByUser FROM Document.Document WHERE IdDocument = @id", new { id }, ct)
                           ?? throw new ApiException("Το έγγραφο δεν βρέθηκε.");
+                if (SpecialCodes.Contains(req.Code))
+                {
+                    results.Add(await RunSpecial(req.Code, req.GroupId, id, req.Values, ct));
+                    continue;
+                }
+                if (req.Code == "UiReturn" && doc.IdDocumentType == DocumentType.Draft && string.IsNullOrWhiteSpace(RazorFields.Text(req.Values, "Comment"))
+                    && await settings.Bool("SetReturnDocumentCommentRequired", false, ct)) throw new ApiException("Γράψτε ένα σχόλιο για την επιστροφή.");
                 var fields = ClientCodes.Contains(req.Code)
                     ? ClientFields(req.Code, await FormPage(req.Code, req.GroupId, id, ct), req.Values)
                     : ActionFields(req.Code, req.Values, doc.IdDocumentType, doc.IdCreatedByUser, protocol);
+                if (SendCodes.Contains(req.Code))
+                {
+                    if (WithMail(req.Code, doc.IdDocumentType, ids.Count))
+                    {
+                        var page = await FormPage(req.Code, req.GroupId, id, ct);
+                        fields.Add("lastUpdatedAt", RazorFields.Text(req.Values, "LastUpdatedAt") ?? HtmlForm.Value(page, "lastUpdatedAt"));
+                        MailForm.Add(fields, page, req.Values);
+                    }
+                    else if (RazorFields.List<PersonValue>(req.Values, "Groups").Count == 0) throw new ApiException(PickReceiver);
+                }
                 var r = await writer.Action(req.GroupId, id, req.Code, fields, ct, ownPath: SendForCodes.Contains(req.Code));
                 results.Add(new ActionResult { DocumentId = id, Success = r.Success, Message = r.Message });
             }
@@ -410,13 +436,13 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
         return new RunActionPayload(results);
     }
 
-    private static void Require(string code, Dictionary<string, JsonElement> v)
+    private static void Require(string code, Dictionary<string, JsonElement> v, int count)
     {
         string? missing = code switch
         {
             "UiAssign" when RazorFields.List<PersonValue>(v, "Assignee").Count == 0 => "Επιλέξτε χρήστη.",
             "UiNotify" or "UiInform" when RazorFields.List<PersonValue>(v, "Users").Count == 0 => "Παρακαλώ επιλέξτε τουλάχιστον έναν αποδέκτη.",
-            "UiSend" or "UiSendToChild" or "UiSendToFirstLevelChild" when RazorFields.List<PersonValue>(v, "Groups").Count == 0 => "Παρακαλώ επιλέξτε τουλάχιστον έναν αποδέκτη.",
+            "UiSend" or "UiSendToChild" or "UiSendToFirstLevelChild" when (count > 1 || code != "UiSend") && RazorFields.List<PersonValue>(v, "Groups").Count == 0 => "Παρακαλώ επιλέξτε τουλάχιστον έναν αποδέκτη.",
             "UiCancel" when string.IsNullOrWhiteSpace(RazorFields.Text(v, "Comment")) => "Η ενέργεια της ακύρωσης απαιτεί αιτιολόγηση.",
             "UiChangeCreator" when RazorFields.List<PersonValue>(v, "CreatedBy").All(p => p.UserId is null) => "Επιλέξτε καταχωριστή.",
             _ => MoreMissing(code, v),
@@ -484,7 +510,9 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
                 {
                     f.Add(P + "Kinisi.EnergeiaTypes.Id", Classic.EnergeiaNone);
                     f.Add(P + "SignerToReturnDraft.SignatureId", RazorFields.Int(v, "SignatureId") ?? 0);
-                    f.Add(P + "ReturnAttachments.HasAttachments", false);
+                    var files = RazorFields.List<UploadedFile>(v, "InternalFiles").Where(x => !string.IsNullOrEmpty(x.TempId)).ToList();
+                    f.Files("CurrentDocument.InternalAttachments", files);
+                    f.Add(P + "ReturnAttachments.HasAttachments", files.Count > 0);
                 }
                 else
                 {
@@ -493,7 +521,7 @@ public sealed partial class ActionsService(V1Mobile mobile, V1Client v1, Classic
                 f.Add(P + "Kinisi.Comments", comment);
                 break;
             default:
-                MoreFields(f, code, v, comment, protocolGroup);
+                MoreFields(f, code, v, comment, protocolGroup, documentType);
                 break;
         }
         return f;

@@ -41,11 +41,12 @@ browser ──/api/v2/documents/...──► .NET 8 service
 | `POST actions` | με `Open` η σελίδα `UiViewDoc/{id}`, για επιλογή το `Massive/{υπηρεσία}/` με τα ids: το μενού που δίνει το ίδιο το Razor. Αν δεν διαβαστεί, το v1 `document/get/formobile`, που ξέρει μόνο 26 σταθερές ενέργειες· `Mass` = `UIActionsHelper._availableMassiveUiActions` |
 | `POST flags` | `Document/{υπηρεσία}/UpdateDocumentReadyStatus`, `UpdateDocumentImportance` (JSON) |
 | `POST export` | `List/{υπηρεσία}/RequestDocumentExport` ή `ExportDocumentsExtended` με `docIds` (ίδια εργασία Gateway με το Razor)· με φίλτρα, τα ids από το v1 `documentslistsearch` (έως 5.000) |
-| `GET action-data/{code}` | περιγραφή φόρμας στο service· επιλογές από SQL και οργανόγραμμα v1. Politis, ιστοσελίδα φορέα και Κοινωφελείς: από τη φόρμα της κλασικής σελίδας (`HtmlForm`, `ActionsService.Client.cs`) |
-| `GET lookup/{source}` | `Politis/SearchProcedures` του κλασικού |
+| `GET action-data/{code}` | περιγραφή φόρμας στο service· επιλογές από SQL και οργανόγραμμα v1. Politis, ιστοσελίδα φορέα και Κοινωφελείς: από τη φόρμα της κλασικής σελίδας (`HtmlForm`, `ActionsService.Client.cs`). Εξωτερικοί αποδέκτες, υπογραφές σχεδίου, χρέωση σε τμήματα, ΚΗΜΔΗΣ μέσω API και φάκελοι: από τη σελίδα που βλέπει ο χρήστης (`MailForm`, `SignaturesForm`, `KimdisForm`, `FolderForms`, `ActionsService.Special.cs`) |
+| `GET lookup/{source}` | `Politis/SearchProcedures` του κλασικού· `contacts`: `Contact/QuickSearchContacts`· `folder-*` (με `Parent`): `FoldersModuleHelper/*` |
 | `POST action` | φόρμα `UiViewDoc/{Code}/{id}` → POST `UiViewDoc/{id}` με `uiactionexec = Code` (πεδία του `UiActions/UiViewDoc/{Code}.cshtml`) |
 | `GET thematic-folders` | SQL |
 | `GET sign-data`, `POST sign` | SQL (μέσα υπογραφής του χρήστη)· v1 `sign/remote/document` ανά έγγραφο, με τα ίδια διαπιστευτήρια και OTP (όπως η μαζική υπογραφή του Razor) |
+| `POST sign` με `Code=UiApprove`, `POST sign/hash`, `POST sign/complete` | η φόρμα `UiViewDoc/{UiSign,UiApprove}/{id}` λέει τι ισχύει (`SignPage`)· `SigningApplet/RetrieveDraftHash` ή `GetHashForVerifiedDocument` ετοιμάζει το αρχείο, και μετά POST της φόρμας (`SignService.Classic.cs`) |
 | `POST sign/otp` | ΣΗΔΕ: `Helper/RequestOtpForSDDDSign`· οι άλλοι πάροχοι δεν στέλνουν OTP κατά παραγγελία |
 | `GET new-types`, `register-form`, `kinds`, `kinds/{id}/form`, `metadata-classes/{code}/form` | SQL (τύποι, ρόλοι, ρυθμίσεις, είδη, πρότυπα Formio) |
 | `POST files` | προσωρινή αποθήκευση στο service (δίσκος, καθαρισμός μετά από 6 ώρες)· τα αρχεία ανεβαίνουν μαζί με τη φόρμα της καταχώρισης |
@@ -67,6 +68,18 @@ browser ──/api/v2/documents/...──► .NET 8 service
 
 Έτσι όλοι οι κανόνες (ρυθμίσεις, περιορισμένη επεξεργασία, υπογραφές, διανομή) μένουν στον κώδικα του Docutracks. Το τίμημα: εξάρτηση από τα routes και από λίγα σημάδια του HTML (redirect, `errormessage`, το token, τα κρυφά πεδία του διαγράμματος), που ελέγχονται στα τεστ. **Αν καταργηθεί το Razor**, η `ClassicWriter` αντικαθίσταται από typed υπηρεσίες στο v1 (`WebServices`) που φτιάχνουν τις παραμέτρους χωρίς MVC· τα endpoints και ο client δεν αλλάζουν.
 
+### Φόρμες που διαβάζονται από τη σελίδα
+
+Σε ορισμένες ενέργειες το τι φαίνεται εξαρτάται από πολλές ρυθμίσεις και από δικαιώματα (ποιοι έχουν ήδη λάβει το έγγραφο, ποια υπογραφή δεν αλλάζει, τι θα σταλεί στο ΚΗΜΔΗΣ). Εκεί η φόρμα διαβάζεται από τη σελίδα που δίνει το Docutracks στον ίδιο τον χρήστη. Στην εκτέλεση η σελίδα **διαβάζεται ξανά** και από τον client παίρνονται μόνο οι επιλογές: μια γραμμή που δεν υπάρχει στη σελίδα ή ένα αρχείο χωρίς πρόσβαση αγνοείται, και η αφαίρεση υπογράφοντα που έχει υπογράψει απορρίπτεται.
+
+### Υπογραφή με USB token
+
+1. `POST sign/hash`: το `SigningAppletController` ετοιμάζει το αρχείο και δίνει το hash. Κρατιέται για 15 λεπτά στη μνήμη, δεμένο με τον χρήστη, και ο client παίρνει ένα `Ticket`.
+2. Το πρόσθετο «Docutracks Signer» του browser υπογράφει το hash. Το PIN και το πιστοποιητικό δεν περνούν από το API.
+3. `POST sign/complete` με το `Ticket` και την υπογραφή: στέλνεται η φόρμα του Docutracks.
+
+Η μνήμη είναι του ενός process: με περισσότερα instances χρειάζεται κοινή cache ή sticky sessions.
+
 ## Ρυθμίσεις (`appsettings.json`)
 
 | Κλειδί | Περιγραφή |
@@ -83,9 +96,9 @@ browser ──/api/v2/documents/...──► .NET 8 service
 ## Τι δεν καλύπτει ακόμη
 
 - Ταξινόμηση της λίστας μόνο με την προεπιλογή του v1· φίλτρα «Ιστορικό κινήσεων» και «Μεταδεδομένα».
-- Υπογραφή με USB token και επιλογή θέσης υπογραφής (κλασικό UI)· Εξερχόμενο με `ForceSignedOutgoing`.
+- Επιλογή θέσης υπογραφής: όπου είναι υποχρεωτική, μπαίνει η θέση που χρησιμοποιεί η εφαρμογή για κινητά. «Εισαγωγή ονόματος από το token»· Εξερχόμενο με `ForceSignedOutgoing`.
 - Φάκελοι ΚΣΗΔΕ, DocuGate, ΦΕΑ / υπηρεσιακά σημειώματα στο μενού· κλάσεις μεταδεδομένων· οι υποθέσεις ενός εγγράφου στην προβολή του.
-- Αποστολή σε εξωτερικούς αποδέκτες με e-mail, ανέβασμα συνημμένων στην επιστροφή σχεδίου.
+- Στην «Αποστολή»: εξωτερικοί φορείς ΚΣΗΔΕ, νέες επαφές και αλλαγή των γραμμών διεκπεραίωσης, που ορίζονται στα στοιχεία του εγγράφου.
 
 ## Τεστ
 

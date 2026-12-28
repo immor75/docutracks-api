@@ -32,6 +32,30 @@ public sealed partial class ClassicWriter(ClassicClient classic, V1Client v1, Te
         return new Outcome(r.Success, documentId, r.Success ? r.Message : r.Message ?? "Η ενέργεια δεν ολοκληρώθηκε.");
     }
 
+    /// <summary>
+    /// UiEditSignatures.cshtml, posted to its own path with the chain «Υπολογισμός υπογραφών» gives for a
+    /// draft on its way (`edit=true`: given signatures keep their place).
+    /// </summary>
+    public async Task<Outcome> EditSignatures(int groupId, int documentId, RazorFields fields, bool onlyFinals, CancellationToken ct)
+    {
+        const string code = SignaturesForm.Code;
+        var page = classic.Url("Document", groupId, $"{code}/{documentId}");
+        var chain = await Chain(groupId, documentId, fields.Fields, true, page, ct, edit: true, onlyFinals: onlyFinals);
+        if (chain.Count == 0) throw new ApiException("Η σειρά των υπογραφών δεν υπολογίστηκε. Ελέγξτε τους υπογράφοντες.");
+        foreach (var (key, value) in chain) fields.Add(key, value);
+        fields.Add("uiactionexec", code).Add("uiactionsuccess", "UiViewDoc");
+        var r = await classic.Post(page, fields.Fields, null, page, ct);
+        return new Outcome(r.Success, documentId, r.Success ? r.Message : r.Message ?? "Οι υπογραφές δεν αποθηκεύτηκαν.");
+    }
+
+    /// <summary>The form of FoldersModule: a new case that contains the document (DocumentController.RegisterFolder).</summary>
+    public async Task<Outcome> CreateFolder(int groupId, int documentId, RazorFields fields, CancellationToken ct)
+    {
+        var r = await classic.Post(classic.Url("Document", groupId, $"RegisterFolder/{documentId}"), fields.Fields, null,
+            classic.Url("Document", groupId, $"UiViewDoc/{FolderForms.Create}/{documentId}"), ct);
+        return new Outcome(r.Success, documentId, r.Success ? r.Message : r.Message ?? "Ο φάκελος δεν δημιουργήθηκε.");
+    }
+
     /* ---------- new document, edit ---------- */
 
     /// <summary>
@@ -69,9 +93,10 @@ public sealed partial class ClassicWriter(ClassicClient classic, V1Client v1, Te
     /// stored chain of a saved draft.
     /// </summary>
     public async Task<List<(string Key, string Value)>> Chain(int groupId, int? documentId, IReadOnlyDictionary<string, List<string>> fields,
-        bool reset, string? tokenPage, CancellationToken ct)
+        bool reset, string? tokenPage, CancellationToken ct, bool edit = false, bool onlyFinals = false)
     {
-        var path = classic.Url("Document", groupId, "_Helpers/EndorsementCalculation" + (documentId is int id ? $"/{id}" : "")) + (reset ? "?reset=true" : "");
+        var path = classic.Url("Document", groupId, "_Helpers/EndorsementCalculation" + (documentId is int id ? $"/{id}" : ""))
+                   + (reset ? "?reset=true" : "") + (reset && edit ? "&edit=true" : "") + (reset && edit && onlyFinals ? "&editOnlyFinals=true" : "");
         var html = await classic.PostRead(path, fields, tokenPage ?? classic.Url("Document", groupId, "UiNew/UiNew"), ct);
         return ChainInputs(html);
     }

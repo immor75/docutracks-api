@@ -10,7 +10,7 @@ namespace Docutracks.Api.Documents;
 /// </summary>
 public sealed class RegisterService(
     IDb db, IReference reference, ISettings settings, RegisterForms forms, DocumentValues values, ViewService view,
-    V1Mobile mobile, ClassicActions available, ClassicWriter writer, TempFiles temp, UserContext user)
+    V1Mobile mobile, ClassicActions available, ClassicClient classic, ClassicWriter writer, TempFiles temp, UserContext user)
 {
     /* ---------- types ---------- */
 
@@ -21,7 +21,7 @@ public sealed class RegisterService(
         public string? Mapping { get; set; }
     }
 
-    /// <summary>Types of UINewSelection after roles and settings; with a source, those of an answer or a clone.</summary>
+    /// <summary>Types of UINewSelection after roles and settings; with a source, those of an answer, a clone or a repetition.</summary>
     public async Task<NewTypesPayload> NewTypes(int groupId, int? from, string? mode, CancellationToken ct)
     {
         var me = user.Required;
@@ -58,6 +58,8 @@ public sealed class RegisterService(
         var allowed = mode == "answer"
             // UiNew/UiAnswer: not FEA, DECISION, INCOMING.
             ? new HashSet<int> { 6, 7, 5 }
+            // UiRepetition: incoming and supporting documents keep their type; a draft is not repeated as outgoing.
+            : mode == Repetition && src.Type == DocumentType.Outgoing ? [6, 7]
             : src.Type == DocumentType.Outgoing ? [7, 6] : [RegisterForms.NewTypeOf.GetValueOrDefault(src.Type)];
         return new NewTypesPayload
         {
@@ -72,12 +74,12 @@ public sealed class RegisterService(
     /// <summary>The answered or cloned document: visible to the user and the action allowed for it.</summary>
     private async Task<Src> Source(int id, int groupId, string? mode, CancellationToken ct)
     {
-        if (mode is not ("answer" or "clone")) throw ApiException.BadRequest("Άγνωστη ενέργεια.");
+        if (mode is not ("answer" or "clone" or Repetition)) throw ApiException.BadRequest("Άγνωστη ενέργεια.");
         var actions = await mobile.Get(id, groupId, ct);
         if (!actions.CanSee) throw ApiException.NotFound();
-        var code = mode == "answer" ? "UiAnswer" : "UiClone";
+        var code = mode switch { "answer" => "UiAnswer", Repetition => "UiRepetition", _ => "UiClone" };
         var a = actions.Actions.FirstOrDefault(x => x.Code == code)
-                ?? (await available.OfOpen(id, groupId, ct)).FirstOrDefault(x => x.Code == code); // v1 does not list UiClone
+                ?? (await available.OfOpen(id, groupId, ct)).FirstOrDefault(x => x.Code == code); // v1 does not list UiClone and UiRepetition
         if (a is not { Enabled: true }) throw new ApiException(a?.Reason ?? "Η ενέργεια δεν είναι διαθέσιμη.");
         var v = await view.View(id, groupId, ct);
         return new Src(id, v.Title, v.ProtocolText, v.Type);
@@ -114,14 +116,50 @@ public sealed class RegisterService(
                 "FinalSigners", "ExtraCosigners", "CoAuthors", "Ratifiers", "ExternalSigners", "Author", "CreatedForGroup" };
             prefill = srcValues.Where(kv => !skip.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
             form.Notice = $"Αντίγραφο του {reference}. Αντιγράφηκαν τα στοιχεία του, εκτός από τα αρχεία, τα σχετικά έγγραφα, το πρωτόκολλο και τις υπογραφές.";
+            if (mode == Repetition) await Repeat(prefill, src, groupId, ct);
         }
+        if (mode == Repetition)
+            form.Notice = $"Ορθή Επανάληψη του {reference}. Αντιγράφηκαν τα στοιχεία και οι υπογράφοντες, χωρίς τα αρχεία και το πρωτόκολλο. Το αρχικό έγγραφο μένει στα σχετικά.";
         foreach (var f in form.Fields)
             if (f.Kind != "display" && prefill.TryGetValue(f.Key, out var value) && value is not null) f.Value = value;
         var label = form.Title[(form.Title.IndexOf('(') + 1)..].TrimEnd(')');
-        form.Title = $"{(mode == "answer" ? "Απάντηση" : "Κλωνοποίηση")}: {label}";
+        form.Title = $"{mode switch { "answer" => "Απάντηση", Repetition => "Ορθή Επανάληψη", _ => "Κλωνοποίηση" }}: {label}";
         form.Source = src;
         form.Mode = mode;
         return form;
+    }
+
+    private const string Repetition = "repetition";
+
+    private sealed class SignerRow
+    {
+        public int IdSignatureType { get; set; }
+        public int IdOrgGroup { get; set; }
+    }
+
+    /// <summary>What a repetition has more than a clone: the original among the related documents, its signers (not signed), the title.</summary>
+    private async Task Repeat(Dictionary<string, object?> prefill, SourceDocument src, int groupId, CancellationToken ct)
+    {
+        const string prefix = "Ορθή Επανάληψη ";
+        if (await settings.Bool("EnableRepetitionTitle", false, ct) && prefill.GetValueOrDefault("Title") is string title && !title.StartsWith(prefix, StringComparison.CurrentCultureIgnoreCase))
+            prefill["Title"] = prefix + title;
+        prefill["Related"] = new[] { new { Id = src.Id, Title = src.Title, RelationId = Classic.RelationRepetition } };
+        var signers = await db.Query<SignerRow>(
+            "SELECT IdSignatureType, IdOrgGroup FROM Document.Signature WHERE IdDocument = @id AND IdOrgGroup IS NOT NULL ORDER BY IdSignature", new { id = src.Id }, ct);
+        List<PersonValue> Of(int type) => signers.Where(s => s.IdSignatureType == type).DistinctBy(s => s.IdOrgGroup).Select(s => new PersonValue { GroupId = s.IdOrgGroup }).ToList();
+        prefill["FinalSigners"] = Of(Classic.SignatureFinal);
+        prefill["ExtraCosigners"] = Of(Classic.SignatureEndorsement);
+        prefill["Ratifiers"] = Of(Classic.SignatureRatifier);
+        prefill["CoAuthors"] = new List<PersonValue> { new() { UserId = user.Required.Id, GroupId = groupId } };
+    }
+
+    /// <summary>The protocol book a repetition must stay in (UiRepetition posts it as AllowedProtocolBook), or null when any will do.</summary>
+    private async Task<int?> AllowedBook(int source, int groupId, CancellationToken ct)
+    {
+        if (await settings.Bool("AllowCrossProtocolBookRelation", false, ct)
+            && await db.Scalar<bool?>("SELECT IdenticalProtocol FROM Document.RelationType WHERE IdRelationType = @type", new { type = Classic.RelationRepetition }, ct) == false)
+            return null;
+        return (await values.Of(source, groupId, ct)).Values.GetValueOrDefault("ProtocolBook") as int? ?? 0;
     }
 
     /// <summary>Fields that do not change after protocol (CondIsLimitedEdit, DocumentPropertiesEditor).</summary>
@@ -258,9 +296,10 @@ public sealed class RegisterService(
         var errors = Validate(form, req.Values, req.Brief);
         if (errors.Count > 0) return new RegisterPayload { Errors = errors };
         var sent = Sent(form, req.Values, req.Brief);
-        // An answer is always related to the answered document, as «Απάντηση σε».
-        var reply = req.Mode == "answer" ? req.From : null;
-        var fields = Fields(form, sent, req.GroupId, req.Old == true && req.From is null, reply);
+        // An answer is always related to the answered document, as «Απάντηση σε», and a repetition to the original.
+        var reply = req.Mode is "answer" or Repetition ? req.From : null;
+        var fields = Fields(form, sent, req.GroupId, req.Old == true && req.From is null, reply, req.Mode == Repetition ? Classic.RelationRepetition : Classic.RelationReply);
+        if (req is { Mode: Repetition, From: int original }) fields.Add("CurrentDocument.AllowedProtocolBook", await AllowedBook(original, req.GroupId, ct));
         var r = await writer.Register(req.GroupId, null, fields, form.DocumentType == DocumentType.Draft, true, ct);
         return await Payload(r, req.GroupId, ct);
     }
@@ -317,7 +356,7 @@ public sealed class RegisterService(
     /// The fields DocumentPropertiesEditor posts for these values (names as in the HTML), for
     /// DocumentModelBinder. Only keys present in <paramref name="v"/> are written.
     /// </summary>
-    internal static RazorFields Fields(RegisterForm form, Dictionary<string, JsonElement> v, int groupId, bool old, int? replyTo)
+    internal static RazorFields Fields(RegisterForm form, Dictionary<string, JsonElement> v, int groupId, bool old, int? replyTo, int relation = Classic.RelationReply)
     {
         const string D = "CurrentDocument.";
         var f = new RazorFields();
@@ -371,7 +410,7 @@ public sealed class RegisterService(
             foreach (var x in related.DistinctBy(x => x.Id))
             {
                 f.Add(D + "Related.Document.Id", x.Id);
-                f.Add(D + "Related.Relation.Id", x.Id == replyTo ? Classic.RelationReply : x.RelationId ?? Classic.RelationOther);
+                f.Add(D + "Related.Relation.Id", x.Id == replyTo ? relation : x.RelationId ?? Classic.RelationOther);
             }
         }
 
@@ -487,8 +526,15 @@ public sealed class RegisterService(
             ["Ratifiers"] = JsonSerializer.SerializeToElement(req.Ratifiers ?? [], Json.Options),
         };
         if (req.Finals.Count == 0) return new SignatureChainPayload();
-        var fields = Fields(form, values, req.GroupId, false, null);
-        var inputs = await writer.Chain(req.GroupId, null, fields.Fields, true, null, ct);
+        List<(string Key, string Value)> inputs;
+        if (req.DocumentId is int document)
+        {
+            // As the page of «Επεξεργασία Υπογραφών» asks for it.
+            var path = classic.Url("Document", req.GroupId, $"{SignaturesForm.Code}/{document}");
+            var html = await classic.GetPage(path, ct);
+            inputs = await writer.Chain(req.GroupId, document, SignaturesForm.Fields(html, req.GroupId, document, values).Fields, true, path, ct, edit: true, onlyFinals: SignaturesForm.OnlyFinals(html));
+        }
+        else inputs = await writer.Chain(req.GroupId, null, Fields(form, values, req.GroupId, false, null).Fields, true, null, ct);
         var rows = ParseChain(inputs);
         var groupIds = rows.Select(r => r.GroupId).Distinct().ToList();
         var userIds = rows.Where(r => r.UserId is not null).Select(r => r.UserId!.Value).Distinct().ToList();

@@ -296,7 +296,7 @@ public sealed record DocumentActions(int DocumentId, List<DocumentAction> Action
 
 public sealed record DocumentActionsPayload(List<DocumentActions> Documents);
 
-/// <summary>A field of an action form; Kind decides which properties apply (comment, text, date, select, radio, checkbox, people, thematicFolders, files, info, warning, search).</summary>
+/// <summary>A field of an action form; Kind decides which properties apply (comment, text, date, select, radio, checkbox, people, thematicFolders, files, info, warning, search, hidden, mailRecipients, relatedFiles, preview, folderTree, chain).</summary>
 public sealed class ActionField
 {
     public string Key { get; init; } = "";
@@ -327,6 +327,82 @@ public sealed class ActionField
     public int? MaxSizeMb { get; init; }
     // info
     public List<InfoItem>? Items { get; init; }
+    // select: options of `GET lookup/{Source}?parent=` the value of this field, loaded again when it changes
+    public string? DependsOn { get; init; }
+    // people: these stay as they are (e.g. they have signed)
+    public List<PersonValue>? Locked { get; init; }
+    public bool? Disabled { get; init; }
+    /// <summary>users: the same person in another group is another choice.</summary>
+    public bool? PerGroup { get; init; }
+    /// <summary>groups: only these can be picked.</summary>
+    public List<int>? AllowedGroups { get; init; }
+    // warning
+    /// <summary>"info", "error"; default: a warning.</summary>
+    public string? Tone { get; init; }
+    public List<string>? Lines { get; init; }
+    // mailRecipients
+    public List<MailLine>? Recipients { get; init; }
+    /// <summary>Files of the document, when the sender picks which ones each recipient gets.</summary>
+    public List<SelectOption>? Files { get; init; }
+    // relatedFiles
+    public List<RelatedFiles>? Documents { get; init; }
+    /// <summary>Bytes of the document's own files, against MaxSizeMb.</summary>
+    public long? BaseSize { get; init; }
+    // preview
+    public List<PreviewSection>? Sections { get; init; }
+    // folderTree
+    public List<FolderNode>? Folders { get; init; }
+    // chain: the fields it is calculated from
+    public ChainFrom? From { get; init; }
+}
+
+/// <summary>An external recipient of UiSend. Sent: it has gone already, and goes again only with Resend.</summary>
+public sealed class MailLine
+{
+    public int? Id { get; init; }
+    public string Name { get; init; } = "";
+    public string? Email { get; init; }
+    public List<string>? Emails { get; init; }
+    public bool? Sent { get; init; }
+    public bool? CanResend { get; init; }
+    public bool? Resend { get; init; }
+    /// <summary>How it is sent, when that is set on the document (dispatch).</summary>
+    public string? Note { get; init; }
+    /// <summary>The files picked for this recipient; null: all.</summary>
+    public List<int>? Files { get; init; }
+}
+
+public sealed class RelatedFiles
+{
+    public int Id { get; init; }
+    public string Title { get; init; } = "";
+    public string? Relation { get; init; }
+    /// <summary>No access: shown, but cannot be sent.</summary>
+    public bool? Disabled { get; init; }
+    public List<FileOption> Files { get; init; } = [];
+}
+
+public sealed record FileOption(int Id, string Name, long Size);
+
+public sealed record RelatedFilesValue(int Id, List<int> Files);
+
+public sealed class PreviewSection
+{
+    public string Title { get; init; } = "";
+    public List<InfoItem>? Items { get; init; }
+    public List<string>? Head { get; init; }
+    public List<List<string>>? Rows { get; init; }
+    public List<string>? Lines { get; init; }
+    /// <summary>Text shown as is, folded (the JSON that is sent).</summary>
+    public string? Code { get; init; }
+}
+
+public sealed class FolderNode
+{
+    /// <summary>null: a heading (central, personal, shared folders).</summary>
+    public int? Id { get; init; }
+    public string Name { get; init; } = "";
+    public List<FolderNode> Children { get; init; } = [];
 }
 
 public sealed record FieldCondition(string Key, object Value);
@@ -340,6 +416,8 @@ public sealed class LookupItem
     public int Id { get; init; }
     public string Label { get; init; } = "";
     public Dictionary<string, string>? Sets { get; init; }
+    /// <summary>contacts: their addresses, the default one first.</summary>
+    public List<string>? Emails { get; init; }
 }
 
 public sealed record InfoItem(string Label, string Value);
@@ -430,6 +508,39 @@ public sealed class SignForm
     public DefaultFlag? UseUserImage { get; init; }
     public int CommentMaxLength { get; init; }
     public string? Classic { get; init; }
+    public string Submit { get; init; } = "Υπογραφή";
+    /// <summary>Where to get the «Docutracks Signer» extension, for signing with a USB token.</summary>
+    public SignerExtension? Usb { get; init; }
+}
+
+public sealed record SignerExtension(string? Chrome, string? Firefox, string? FirefoxMac);
+
+/// <summary>Signing with a USB token, first step: the hash for the token to sign.</summary>
+public sealed class SignHashRequest
+{
+    public int GroupId { get; init; }
+    public int DocumentId { get; init; }
+    /// <summary>UiSign (default) or UiApprove.</summary>
+    public string? Code { get; init; }
+    public string? Comment { get; init; }
+    public bool? AppendSignature { get; init; }
+    public bool? SignAsFinalSigner { get; init; }
+    public bool? UseUserImage { get; init; }
+    /// <summary>Version of the extension, as it writes it in the page.</summary>
+    public string? HostVersion { get; init; }
+    /// <summary>Firefox gives the certificate before the hash.</summary>
+    public string? Certificate { get; init; }
+}
+
+/// <summary>Ticket: names this signature in the second step (kept for 15 minutes).</summary>
+public sealed record SignHashPayload(string Ticket, string Hash, string? Certificate);
+
+public sealed class SignCompleteRequest
+{
+    public int GroupId { get; init; }
+    public string Ticket { get; init; } = "";
+    /// <summary>The signed hash, from the extension.</summary>
+    public string Signature { get; init; } = "";
 }
 
 public sealed class SignOtpRequest
@@ -446,6 +557,8 @@ public sealed class SignRequest
 {
     public int GroupId { get; init; }
     public List<int> DocumentIds { get; init; } = [];
+    /// <summary>UiSign (default) or UiApprove.</summary>
+    public string? Code { get; init; }
     public bool Digital { get; init; }
     public int? TokenId { get; init; }
     public string? Username { get; init; }
@@ -620,6 +733,8 @@ public sealed class SignatureChainRequest
     public List<PersonValue>? Extra { get; init; }
     public List<PersonValue>? CoAuthors { get; init; }
     public List<PersonValue>? Ratifiers { get; init; }
+    /// <summary>«Επεξεργασία Υπογραφών» of this draft: signatures already given keep their place.</summary>
+    public int? DocumentId { get; init; }
 }
 
 public sealed class SignatureStep

@@ -104,18 +104,18 @@ public static class DocumentsEndpoints
             return Envelope.Ok(await svc.ThematicFolders(groupId, search, ct));
         });
 
-        g.MapGet("/lookup/{source}", async (string source, int groupId, string? search, IGroupAccess access, ActionsService svc, CancellationToken ct) =>
+        g.MapGet("/lookup/{source}", async (string source, int groupId, string? search, int? parent, IGroupAccess access, ActionsService svc, CancellationToken ct) =>
         {
             await access.Ensure(groupId, ct);
-            return Envelope.Ok(await svc.Lookup(source, search, ct));
+            return Envelope.Ok(await svc.Lookup(source, groupId, search, parent, ct));
         });
 
         /* ---------- signing (phase 7) ---------- */
 
-        g.MapGet("/sign-data", async (int groupId, string? documentIds, IGroupAccess access, SignService svc, CancellationToken ct) =>
+        g.MapGet("/sign-data", async (int groupId, string? documentIds, string? code, IGroupAccess access, SignService svc, CancellationToken ct) =>
         {
             await access.Ensure(groupId, ct);
-            return Envelope.Ok(await svc.Form(groupId, Ids(documentIds), ct));
+            return Envelope.Ok(await svc.Form(groupId, Ids(documentIds), code, ct));
         });
 
         g.MapPost("/sign/otp", async (SignOtpRequest req, IGroupAccess access, SignService svc, CancellationToken ct) =>
@@ -128,6 +128,18 @@ public static class DocumentsEndpoints
         {
             await access.Ensure(req.GroupId, ct);
             return Envelope.Ok(await svc.Sign(req, ct));
+        });
+
+        g.MapPost("/sign/hash", async (SignHashRequest req, IGroupAccess access, SignService svc, CancellationToken ct) =>
+        {
+            await access.Ensure(req.GroupId, ct);
+            return Envelope.Ok(await svc.Hash(req, ct));
+        });
+
+        g.MapPost("/sign/complete", async (SignCompleteRequest req, IGroupAccess access, SignService svc, CancellationToken ct) =>
+        {
+            await access.Ensure(req.GroupId, ct);
+            return Envelope.Ok(await svc.Complete(req, ct));
         });
 
         /* ---------- new document, edit (phase 8) ---------- */

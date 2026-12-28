@@ -142,6 +142,8 @@ const string P = "ActionContext.Current.Parameters.";
         && J(f["CurrentDocument.CoAuthorsWithSignature.Signator.Id"]) == "3-2");
     Check("draft: author, issuing group", J(f["CurrentDocument.Author.Id"]) == "5" && J(f["CurrentDocument.CreatedForGroup.Id"]) == "2");
     Check("answer: related as reply even when removed", J(f["CurrentDocument.Related.Document.Id"]) == "900" && J(f["CurrentDocument.Related.Relation.Id"]) == "1");
+    f = RegisterService.Fields(form, V(new { Title = "x", Related = new[] { new { Id = 900, Title = "y" }, new { Id = 901, Title = "z" } } }), 2, old: false, replyTo: 900, relation: Classic.RelationRepetition).Fields;
+    Check("repetition: the original with its own relation", J(f["CurrentDocument.Related.Document.Id"]) == "900|901" && J(f["CurrentDocument.Related.Relation.Id"]).StartsWith("2|"));
 }
 {
     var form = new RegisterForm { NewType = 1, DocumentType = DocumentType.Incoming };
@@ -252,6 +254,144 @@ const string P = "ActionContext.Current.Parameters.";
         """;
     f = ActionsService.ClientFields("UiSitePublish", aegean, V(new { Island = 1 })).Fields;
     Check("site: University of the Aegean", ActionsService.SitePublishForm(aegean).Fields.Count == 3 && J(f["CurrentDocument.AegeanUniversityIsland"]) == "1" && J(f["CurrentDocument.AegeanUniversityAnnouncementType"]) == "54");
+}
+
+/* ---------- e-mail to external recipients (UiSend) ---------- */
+{
+    string Box(string id, string contacts, string ways = "[]", string more = "") => $$"""
+        <div class='Contact PendingSend' id="{{id}}"><script>
+            var contactLineSettings = ContactLineHandler.GetSettings("{{id}}", "x", false, true); {{more}}
+            var multiSelectListOfAttachmentsAsHtmlString = '&lt;select&gt;&lt;option selected=&#39;selected&#39; value=&#39;7&#39;&gt;Έγγραφο, α.pdf&lt;/option&gt;&lt;option value=&#39;8&#39;&gt;β.pdf&lt;/option&gt;&lt;/select&gt;';
+            ContactLineHandler.ContactLineSource.Build(contactLineSettings, {{contacts}}, {{ways}}, sendTypes, {}, {}, multiSelectListOfAttachmentsAsHtmlString, '2');
+        </script></div>
+        """;
+    const string message = """
+        <div style=""><div class="labels"><input name="ActionContext.Current.Parameters.CustomEmail.CustomEmail.Subject" value="Θέμα &amp; άλλα" />
+        <textarea name="ActionContext.Current.Parameters.CustomEmail.CustomEmail.MessageBody">Σας &lt;στέλνουμε&gt;</textarea></div></div>
+        <input type="text" name="ActionContext.Current.Parameters.CustomEmail.CustomEmail.EncryptionPassword" />
+        <input type="checkbox" name="sendRelatedDocumentsWithMail" value="false" />
+        <span title="Σχετικό Α" class="cell-text">Σχετικό Α</span><span title="Απάντηση σε" class="cell-text">Απάντηση σε</span>
+        <input data-documentIdSelected="55" type="checkbox" value='true' checked />
+        <input docId="55" data-tags='[{&quot;value&quot;:&quot;71&quot;,&quot;name&quot;:&quot;x.pdf&quot;,&quot;isMain&quot;:true,&quot;size&quot;:900}]' value="71" />
+        <script>var CurrentDocumentFilesTotalSize=1234; var emailAttachmentsMaxFileSizeInMB=25; var allowSelectAttachments = true; var isDispatchMandatory = "True" === "True";</script>
+        """;
+    var page = Box("CurrentDocument_RecipientPendingSend_Class", """[{"Id":5,"Eponimia":"Ο&apos;Brien (Α), Β.Ε.","Email":"a@x.gr","Emails":["a@x.gr","b@x.gr"]}]""")
+               + Box("CurrentDocument_RecipientAlreadySend_Class", """[{"Id":6,"Eponimia":"Δήμος","Email":"d@x.gr","Emails":["d@x.gr"]}]""", more: "// CurrentDocument_RecipientAlreadySend_Class_Resend")
+               + Box("CurrentDocument_AnnouncementsPendingSend_Class", "[]") + message;
+    var fields = MailForm.Fields(page, 1000);
+    Check("mail: fields", string.Join("|", fields.Select(f => f.Key)) == "MailRecipients|MailShares|MailSubject|MailBody|Encrypt|EncryptionPassword|RelatedFiles", string.Join("|", fields.Select(f => f.Key)));
+    var lines = fields[0].Recipients!;
+    Check("mail: pending and sent lines", lines.Count == 2 && lines[0] is { Id: 5, Name: "Ο'Brien (Α), Β.Ε.", Email: "a@x.gr", Emails.Count: 2, Sent: null } && lines[1] is { Id: 6, Sent: true, CanResend: true }, $"{lines.Count} {lines[0].Name}");
+    Check("mail: files, message, related", fields[0].Files is [{ Id: 7, Label: "Έγγραφο, α.pdf" }, { Id: 8 }] && fields[2].Value is "Θέμα & άλλα" && fields[3].Value is "Σας <στέλνουμε>"
+        && fields[6].Documents is [{ Id: 55, Title: "Σχετικό Α", Relation: "Απάντηση σε", Files: [{ Id: 71, Name: "x.pdf", Size: 900 }] }] && fields[6].BaseSize == 1234);
+
+    Dictionary<string, List<string>> Post(string html, object values)
+    {
+        var f = new RazorFields();
+        MailForm.Add(f, html, V(values));
+        return f.Fields;
+    }
+    string? Refused(string html, object values)
+    {
+        try { Post(html, values); return null; } catch (Exception e) { return e.Message; }
+    }
+    var sent = Post(page, new
+    {
+        MailRecipients = new object[] { new { Id = 5, Name = "x", Email = "b@x.gr", Files = new[] { 8 } }, new { Id = 9, Name = "νέος", Email = "" }, new { Id = 6, Email = "d@x.gr", Sent = true, Resend = true } },
+        MailSubject = "Νέο", Encrypt = true, EncryptionPassword = "123", RelatedFiles = new[] { new { Id = 55, Files = new[] { 71, 99 } }, new { Id = 56, Files = new[] { 1 } } },
+    });
+    Check("mail: recipients of the user, then those already sent", J(sent[P + "Recipient.Recipients.Id"]) == "5|9|6" && J(sent[P + "Recipient.Recipients.Email"]) == "b@x.gr||d@x.gr", J(sent[P + "Recipient.Recipients.Id"]));
+    Check("mail: sent again only when asked", J(sent[P + "ResendEmails.Emails.Email"]) == "d@x.gr" && J(sent[P + "ResendEmails.Emails.Name"]) == "Δήμος");
+    Check("mail: files per address", J(sent[P + "Recipient.Recipients.Attachments.FilePerEmail"]) == "b@x.gr*8|d@x.gr*7|d@x.gr*8", J(sent[P + "Recipient.Recipients.Attachments.FilePerEmail"]));
+    Check("mail: message, password, only related files of the page", J(sent[P + "CustomEmail.CustomEmail.Subject"]) == "Νέο" && J(sent[P + "CustomEmail.CustomEmail.MessageBody"]) == "Σας <στέλνουμε>"
+        && J(sent[P + "CustomEmail.CustomEmail.EncryptionPassword"]) == "123" && J(sent[P + "RelativeDocumentWithFiles.DocumentWithFilesAsString.value"]) == "55-71");
+    Check("mail: receiver needed when mandatory", Refused(page, new { }) == "Παρακαλώ επιλέξτε τουλάχιστον έναν αποδέκτη." && Refused(page, new { Groups = new[] { new { GroupId = 3 } } }) is null);
+    Check("mail: bad address refused", Refused(page, new { MailRecipients = new[] { new { Id = 5, Email = "χωρίς" } } })?.StartsWith("Δεν είναι δυνατή η αποστολή") == true);
+
+    // Dispatch: the lines are of the document, whatever the client sends.
+    const string field = P + "DocumentContactRecipients.DocumentContactRecipientWrappers";
+    var id = "CurrentDocument_" + field.Replace('.', '_') + "_Class";
+    const string contact = """[{"Id":5,"Eponimia":"Δήμος","Email":"a@x.gr","Emails":["a@x.gr"],"ContactInfos":[{"Id":31,"Info":"a@x.gr","ContactInfoDefinition":{"Id":4,"Code":"Email"}}]}]""";
+    var dispatch = Box(id, contact, """[{"Id":1,"IdContact":5,"IdContactRelation":1,"IdContactInfo":31,"IdSendType":2,"IsDispatched":false,"DispatchDate":null,"DispatchComments":"γρ. 3"}]""",
+        """var sendTypes = [{"Id":2,"Title":"E-mail","DispatchCode":"Email","ContactInfoDefinitions":[{"Id":4,"Code":"Email"}]}];""")
+        + """<input type="checkbox" name="ActionContext.Current.Parameters.ForwardForProcessingFlag.ForwardForProcessing" /><script>var allilografia = (String('True').toLowerCase() === 'true') ;</script>""";
+    var way = MailForm.Fields(dispatch, 1000);
+    Check("dispatch: line with its way, not editable", way[0] is { Key: "MailRecipients", AllowNew: null, Recipients: [{ Id: 5, Email: "a@x.gr", Note: "E-mail" }] } && way[1] is { Key: "Forward", Value: true });
+    var posted = Post(dispatch, new { MailRecipients = Array.Empty<object>(), Forward = true });
+    Check("dispatch: posted as set on the document", J(posted[field + ".ContactId"]) == "5" && J(posted[field + ".SendTypeId"]) == "2" && J(posted[field + ".ContactInfoId"]) == "31"
+        && J(posted[field + ".IsDispatched"]) == "false" && J(posted[field + ".DispatchDate"]) == "" && J(posted[field + ".DispatchComments"]) == "γρ. 3" && posted.ContainsKey(P + "ForwardForProcessingFlag.ForwardForProcessing"));
+    Check("mail: reason when it is off", MailForm.Fields("<div class='unsigned-doc-send-disabled-msg'>Είναι απενεργοποιημένη.</div>", 1000).Single() is { Kind: "warning", Label: "Είναι απενεργοποιημένη." });
+}
+
+/* ---------- signers, departments, ΚΗΜΔΗΣ, folders, signing page ---------- */
+{
+    const string html = """
+        <form id="edit-signatures-form"><input type="hidden" name="lastUpdatedAt" value="2026-12-28T10:00" /><input name="CurrentDocument.Type.Id" value="3" />
+        <input type="hidden" name="Signatures.Group.Id" value="7" /><textarea name="CurrentDocument.ExternalSignatures">Κάποιος</textarea>
+        <div id='endorsements'><input type="hidden" name="Cosignatures.Group.Id" value="41" /></div>
+        <div id="coauthorsignatures"><input type="hidden" name="Cosignatures.Group.Id" value="5" /></div></form>
+        <script> if (true) {
+            $('#coauthorsignatures .button-secondary-sm').addClass('disabled'); }
+          if (false) { $('#endorsements .button-secondary-sm').addClass('disabled'); }
+          if (false) { $('#usersignatures .button-secondary-sm').addClass('disabled'); }</script>
+        """;
+    Check("signers: fixed ones, by block", J(SignaturesForm.Locked(html, "ExtraCosigners").Select(i => $"{i}").ToList()) == "41" && J(SignaturesForm.Locked(html, "CoAuthors").Select(i => $"{i}").ToList()) == "5"
+        && SignaturesForm.AuthorsFixed(html) && !SignaturesForm.CosignersFixed(html) && !SignaturesForm.OnlyFinals(html) && !SignaturesForm.HasRatifiers(html));
+    var all = V(new { FinalSigners = new[] { new { GroupId = 7 } }, ExtraCosigners = new[] { new { GroupId = 41 }, new { GroupId = 42 } }, CoAuthors = new[] { new { UserId = 5, GroupId = 2 } } });
+    Check("signers: a given signature cannot go", SignaturesForm.Missing(html, all) is null && SignaturesForm.Missing(html, V(new { FinalSigners = new[] { new { GroupId = 7 } } })) is not null
+        && SignaturesForm.Missing(html, V(new { })) == "Δεν έχει επιλεγεί τελικός υπογράφων.");
+    var f = SignaturesForm.Fields(html, 2, 90, all).Fields;
+    Check("signers: posted as the form", J(f["CurrentDocument.Signatures.ToSign.Id"]) == "7" && J(f["CurrentDocument.Cosignatures.ToSign.Id"]) == "41|42" && J(f["CurrentDocument.CoAuthorsWithSignature.Signator.Id"]) == "5-2"
+        && J(f["CurrentDocument.ExternalSignatures"]) == "Κάποιος" && J(f["lastUpdatedAt"]) == "2026-12-28T10:00" && J(f["CurrentDocument.Type.Id"]) == "3" && J(f["id"]) == "90");
+
+    string? Departments(object values)
+    {
+        try { return J(ActionsService.DepartmentFields(V(values)).Fields[P + "Kinisi.UserReceivers.Id"]); } catch (Exception e) { return e.Message; }
+    }
+    Check("departments: one from each", Departments(new { Assignees = new[] { new { UserId = 1, GroupId = 2 }, new { UserId = 3, GroupId = 4 } }, ExtraAssignees = new[] { new { UserId = 9, GroupId = 4 } } }) == "1-2|3-4");
+    Check("departments: two of the same, or an extra of another, refused", Departments(new { Assignees = new[] { new { UserId = 1, GroupId = 2 }, new { UserId = 3, GroupId = 2 } } })!.StartsWith("Επιλέξτε έναν")
+        && Departments(new { Assignees = new[] { new { UserId = 1, GroupId = 2 } }, ExtraAssignees = new[] { new { UserId = 9, GroupId = 4 } } })!.StartsWith("Η συγχρέωση"));
+
+    const string kimdis = """
+        <div class="sm-inner-content kimdis-api-preview"><div class="kimdis-api-note kimdis-api-note-warning">Παραγωγή</div>
+        <div class="kimdis-api-note"><strong>Σημειώσεις</strong><ul><li>Α</li><li>Β</li></ul></div><p class="kimdis-api-hint">Ελέγξτε.</p>
+        <h4 class="kimdis-api-section-title">Στοιχεία</h4><table class="kimdis-api-table"><tbody><tr><th>Είδος</th><td>Σύμβαση</td></tr></tbody></table>
+        <h4 class="kimdis-api-section-title">Αντικείμενα</h4><table class="kimdis-api-table kimdis-api-items-table"><thead><tr><th>Περιγραφή</th><th>CPV</th></tr></thead><tbody><tr><td>Χαρτί <div class="kimdis-api-muted">Α4</div></td><td></td></tr></tbody></table>
+        <h4 class="kimdis-api-section-title">Μέλη</h4><ul class="kimdis-api-members"><li>Μέλος</li></ul>
+        <details class="kimdis-api-json"><summary>JSON</summary><pre>{&quot;a&quot;:1}</pre></details></div>
+        """;
+    var k = KimdisForm.Build(kimdis);
+    Check("ΚΗΜΔΗΣ: notes and sections", k is { Submit: "", Message: "Ελέγξτε.", Fields: [{ Tone: null }, { Tone: "info", Lines: ["Α", "Β"] }, { Kind: "preview", Sections: [{ Items: [{ Label: "Είδος", Value: "Σύμβαση" }] }, { Head.Count: 2, Rows: [["Χαρτί Α4", ""]] }, { Lines: ["Μέλος"] }, { Code: "{\"a\":1}" }] }] });
+    Check("ΚΗΜΔΗΣ: sent only with the button of the page", KimdisForm.Build(kimdis + "<input type='submit' class='button-primary kimdis-api-publish-submit' />").Submit.Length > 0);
+
+    const string folder = """
+        <input id="FoldersSet" name="FoldersSet" type="hidden" value="True" /><input name="NewFolderName" type="text" value="Τίτλος" /><select name="NewFolderTypeInstanceId" class="folderTypeSelection"></select>
+        <input type="hidden" id="docmentId" value="880" /><input type="hidden" id="preSelectedInstanceTypeId" value="4" /><input type="hidden" id="preSelectedOwnerId" value="" />
+        <script>let availableFolderTypes = [{"Id":3,"FullName":"Α; Β"},{"Id":4,"FullName":"Γ"}]; x.append('<option value="0">Λοιπά</option>');</script>
+        """;
+    var create = FolderForms.CreateForm(folder);
+    Check("new case: types, defaults", create.Fields.Select(x => x.Key).SequenceEqual(["FolderName", "FolderType", "DocumentKind", "Owner", "Assignee"]) && create.Fields[0].Value is "Τίτλος" && create.Fields[1] is { Value: 4, Options.Count: 2 }
+        && create.Fields[2].Options![0].Label == "Λοιπά");
+    f = FolderForms.CreateFields(folder, V(new { FolderName = "Νέα", FolderType = 4, DocumentKind = 12, Owner = 2, Assignee = 5 })).Fields;
+    Check("new case: posted as the form", J(f["NewFolder.FolderDocuments.Id"]) == "880, 12" && J(f["NewFolderTypeInstanceId"]) == "4" && J(f["NewFolderOwningGroupId"]) == "2" && !f.ContainsKey("NewFolderContactRoleId"));
+    var tree = FolderForms.Nodes("""<ul class="t-group"><li class="t-item"><div><span class="t-icon"></span><span class="t-in">Έργα||10</span></div><ul><li class="t-item"><span class="t-in">Α&amp;Β||11</span></li></ul></li><li><span class="t-in">Άλλα||12</span></li></ul>""");
+    Check("personal folders: tree", tree is [{ Id: 10, Name: "Έργα", Children: [{ Id: 11, Name: "Α&Β" }] }, { Id: 12, Children: [] }]);
+    Check("contacts: lookup", ActionsService.ContactItems(JsonNode.Parse("""[{"id":"5","text":"Α (a@x.gr)","value":"Α","defaultEmail":"a@x.gr","emails":["b@x.gr","a@x.gr"]}]""")) is [{ Id: 5, Label: "Α", Emails: ["a@x.gr", "b@x.gr"] }]);
+    f = ActionsService.ActionFields("UiInvertDocument", V(new { Sender = new { Id = 5, Label = "Α", Emails = new[] { "a@x.gr" } } }), DocumentType.Outgoing, 1).Fields;
+    Check("inversion of outgoing: sender", J(f[P + "Contact.Sender.Id"]) == "5" && J(f[P + "Contact.Sender.Email"]) == "a@x.gr");
+    f = ActionsService.ActionFields("UiReturn", V(new { SignatureId = 0, InternalFiles = new[] { new { TempId = "t1", Name = "x.pdf" } } }), DocumentType.Draft, 77).Fields;
+    Check("return of a draft: internal files", J(f["CurrentDocument.InternalAttachments.Id.new"]) == "t1" && J(f[P + "ReturnAttachments.HasAttachments"]) == "true");
+    Check("actions page: actions of modules", ClassicActions.Parse("<a class='t-btn uiaction ProtocolApp_FoldersModule_UiCreateFolder'><span>Δημιουργία</span></a>", false).Single().Code == FolderForms.Create);
+
+    const string sign = """
+        <input id="SingAjaxUrl" type="hidden" value="/el/SigningApplet/RetrieveDraftHash" /><input type="checkbox" id="append-signature" checked /><input type="checkbox" id="signing-area-preview-checkbox" checked='' readonly='' disabled='' />
+        <script>var hasUsbToken = true;
+        var assignProtocolBeforeSign = false;
+        if (false || true || false) {
+            dv.utils.sign.setDigitalSignMandatory(); }</script>
+        """;
+    Check("signing page: options", SignPage.HasUsb(sign) && !SignPage.ProtocolFirst(sign) && SignPage.IsMandatory(sign) && SignPage.NeedsArea(sign) && SignPage.Append(sign) is { Default: true } && SignPage.UserImage(sign) is null && !SignPage.HasFinalSigner(sign));
+    Check("signing: posted as the form", J(SignPage.Fields("x", "ok", "tmp_1", "abc", 2).Fields["sessionId"]) == "tmp_1");
 }
 
 /* ---------- v1 messages ---------- */

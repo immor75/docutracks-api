@@ -109,11 +109,16 @@ public sealed partial class ActionsService
 
     /* ---------- lookup ---------- */
 
-    /// <summary>Values too many to send with a form: the procedures of ΜΙΤΟΣ (PolitisController.SearchProcedures).</summary>
-    public async Task<List<LookupItem>> Lookup(string source, string? search, CancellationToken ct)
+    /// <summary>
+    /// Values too many to send with a form (contacts, the procedures of ΜΙΤΟΣ from PolitisController.SearchProcedures),
+    /// or that depend on another field (`parent`).
+    /// </summary>
+    public async Task<List<LookupItem>> Lookup(string source, int groupId, string? search, int? parent, CancellationToken ct)
     {
-        if (source != PolitisForm.Procedures) throw ApiException.NotFound();
         var term = (search ?? "").Trim();
+        if (source == ContactsSource) return await Contacts(groupId, term, ct);
+        if (source is FolderForms.Kinds or FolderForms.Owners or FolderForms.Assignees or FolderForms.Roles) return await FolderOptions(source, parent ?? 0, ct);
+        if (source != PolitisForm.Procedures) throw ApiException.NotFound();
         if (term.Length < 2) return [];
         var text = await classic.GetPage(classic.Page("Politis/SearchProcedures") + "?term=" + Uri.EscapeDataString(term), ct);
         try

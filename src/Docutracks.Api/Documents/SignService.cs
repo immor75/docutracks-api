@@ -1,14 +1,16 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Docutracks.Api.Documents;
 
 /// <summary>
 /// Signing (phase 7): `GET sign-data` from SQL (the user's signature tokens), `POST sign/otp` and
 /// signing through v1 `/sign/remote/document`, one request per document with the same OTP; the OTP of ΣΗΔΕ
-/// through the classic HelperController.
+/// through the classic HelperController. USB tokens and «Έγκριση» take the way of the classic form
+/// (_UiSignPartial): SigningAppletController prepares the file, then the form is posted (SignService.Classic.cs).
 /// </summary>
-public sealed class SignService(IDb db, IReference reference, ISettings settings, V1Mobile mobile, V1Client v1, ClassicWriter writer, UserContext user)
+public sealed partial class SignService(IDb db, IReference reference, ISettings settings, V1Mobile mobile, V1Client v1, ClassicClient classic, ClassicWriter writer, UserContext user, IMemoryCache cache)
 {
     /// <summary>Common.Constants.DigitalSignatureToken.</summary>
     private const int NoDevice = 11, ManualToken = 12;
@@ -28,11 +30,15 @@ public sealed class SignService(IDb db, IReference reference, ISettings settings
         public int IdDocumentType { get; set; }
     }
 
-    public async Task<SignForm> Form(int groupId, List<int> ids, CancellationToken ct)
+    public async Task<SignForm> Form(int groupId, List<int> ids, string? code, CancellationToken ct)
     {
         if (ids.Count == 0) throw ApiException.BadRequest("Δεν έχει οριστεί έγγραφο.");
         var me = user.Required;
-        foreach (var id in ids)
+        var approve = Known(code) == Approve;
+        if (approve && ids.Count > 1) throw ApiException.BadRequest("Η έγκριση γίνεται ένα έγγραφο τη φορά.");
+        // «Έγκριση»: the page of the form checks that the user may, and says which options it has.
+        var page = approve ? await Page(Approve, groupId, ids[0], ct) : null;
+        if (!approve) foreach (var id in ids)
         {
             var r = await mobile.Get(id, groupId, ct);
             var sign = r.Actions.FirstOrDefault(a => a.Code == "UiSign");
@@ -52,26 +58,32 @@ public sealed class SignService(IDb db, IReference reference, ISettings settings
              WHERE ut.IdOrgUser = @userId AND t.IsActive = 1
             """, new { userId = me.Id }, ct);
         var hasNoDevice = tokens.Any(t => t.Id == NoDevice);
-        var usable = tokens.Where(t => t.Id is not NoDevice and not ManualToken && (ids.Count == 1 || t.SupportsMassiveSign != false)).ToList();
+        var usable = tokens.Where(t => t.Id is not NoDevice and not ManualToken && (ids.Count == 1 || (t.SupportsMassiveSign != false && t.IsRemote == true))).ToList();
         var defaultToken = await db.Scalar<int?>("SELECT DigitalSignatureTokenId FROM Organization.OrgUser WHERE IdOrgUser = @id", new { id = me.Id }, ct);
         var remote = usable.Where(t => t.IsRemote == true).ToList();
-        var allowWithout = allDrafts && hasNoDevice && !await settings.Bool("IsDigitalSignMandatoryForFinalAsigneeInSxedio", false, ct);
+        var allowWithout = page is not null ? !SignPage.IsMandatory(page)
+            : allDrafts && hasNoDevice && !await settings.Bool("IsDigitalSignMandatoryForFinalAsigneeInSxedio", false, ct);
+        if (usable.Count == 0 && !allowWithout)
+            throw new ApiException(ids.Count > 1 && tokens.Any(t => t.Id is not NoDevice and not ManualToken && t.IsRemote != true)
+                ? "Με USB token η υπογραφή γίνεται ένα έγγραφο τη φορά. Ανοίξτε κάθε έγγραφο χωριστά."
+                : "Δεν έχετε μέσο ψηφιακής υπογραφής. Ορίστε ένα στις ρυθμίσεις του λογαριασμού σας.");
+        var usb = usable.Any(t => t.IsRemote != true);
+        async Task<string?> Link(string key) => await settings.Text(key, "", ct) is { Length: > 0 } url ? url : null;
         var useImage = await db.Scalar<bool?>("SELECT UseUserImageOnSign FROM Organization.OrgUser WHERE IdOrgUser = @id", new { id = me.Id }, ct);
 
         return new SignForm
         {
-            Title = ids.Count == 1 ? "Υπογραφή" : $"Υπογραφή {ids.Count} εγγράφων",
+            Title = approve ? "Έγκριση" : ids.Count == 1 ? "Υπογραφή" : $"Υπογραφή {ids.Count} εγγράφων",
             Signer = new Signer(me.FullName, await reference.GroupName(groupId, ct) ?? ""),
             Tokens = usable.Select(t => new SignToken { Id = t.Id, Title = t.Title ?? t.CodeName ?? t.Id.ToString(), IsRemote = t.IsRemote == true }).ToList(),
-            DefaultTokenId = usable.Any(t => t.Id == defaultToken) ? defaultToken : remote.FirstOrDefault()?.Id,
+            DefaultTokenId = usable.Any(t => t.Id == defaultToken) ? defaultToken : (remote.FirstOrDefault() ?? usable.FirstOrDefault())?.Id,
             AllowWithoutDigital = allowWithout,
-            AppendSignature = types.Any(t => t != DocumentType.Draft) && await settings.Bool("DisplayVerificationDigitalSignature", false, ct) ? new DefaultFlag(false) : null,
-            SignAsFinalSigner = await settings.Bool("EapImplementationAlternativeResources", false, ct) ? new DefaultFlag(true) : null,
-            UseUserImage = useImage is not null && allDrafts ? new DefaultFlag(useImage.Value) : null,
+            AppendSignature = page is not null ? SignPage.Append(page) : types.Any(t => t != DocumentType.Draft) && await settings.Bool("DisplayVerificationDigitalSignature", false, ct) ? new DefaultFlag(false) : null,
+            SignAsFinalSigner = page is null && await settings.Bool("EapImplementationAlternativeResources", false, ct) ? new DefaultFlag(true) : null,
+            UseUserImage = page is not null ? SignPage.UserImage(page) : useImage is not null && allDrafts ? new DefaultFlag(useImage.Value) : null,
             CommentMaxLength = await settings.Int("MaxCommentLength", 1000, ct),
-            Classic = remote.Count == 0 && !allowWithout
-                ? "Η υπογραφή με USB token γίνεται ακόμη στο κλασικό UI."
-                : null,
+            Submit = approve ? "Έγκριση" : "Υπογραφή",
+            Usb = usb ? new SignerExtension(await Link("ChromeExtensionUrl"), await Link("FFAddOnUrl"), await Link("FFAddOnUrlMac")) : null,
         };
     }
 
@@ -93,6 +105,11 @@ public sealed class SignService(IDb db, IReference reference, ISettings settings
             throw new ApiException("Συμπληρώστε όνομα χρήστη, κωδικό και OTP.");
 
         if (ids.Count > 200) throw ApiException.BadRequest("Έως 200 έγγραφα τη φορά.");
+        if (Known(req.Code) == Approve)
+        {
+            if (ids.Count > 1) throw ApiException.BadRequest("Η έγκριση γίνεται ένα έγγραφο τη φορά.");
+            return new RunActionPayload([await ApproveOne(req, ids[0], ct)]);
+        }
 
         // As the classic mass signing (SigningAppletController.SignMassiveDocuments): the same
         // credentials and OTP for each document, one request each, so a failure does not undo the others.

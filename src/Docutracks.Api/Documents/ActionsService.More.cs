@@ -23,9 +23,9 @@ public sealed partial class ActionsService
     private const string PickFile = "Επιλέξτε αρχείο.", PickSigned = "Επιλέξτε το υπογεγραμμένο σχέδιο.";
     private const string NoFuture = "Η ημερομηνία δεν μπορεί να είναι μελλοντική.";
 
-    private static ActionField People(string key, string label, bool multi, JsonNodeValue tree, string? required = null, string? hint = null, string pick = "users") => new()
+    private static ActionField People(string key, string label, bool multi, JsonNodeValue tree, string? required = null, string? hint = null, string pick = "users", bool perGroup = false) => new()
     {
-        Kind = "people", Key = key, Label = label, Pick = pick, Multi = multi, Tree = tree,
+        Kind = "people", Key = key, Label = label, Pick = pick, Multi = multi, Tree = tree, PerGroup = perGroup ? true : null,
         Required = required is null ? null : true, RequiredMessage = required, Hint = hint,
     };
 
@@ -137,8 +137,16 @@ public sealed partial class ActionsService
                 if (type != DocumentType.Incoming)
                     return new ActionForm
                     {
-                        Code = code, Title = "Αντιστροφή τύπου εγγράφου", Submit = "",
-                        Classic = "Για τη μετατροπή σε εισερχόμενο χρειάζεται επιλογή αποστολέα από τις επαφές, που γίνεται ακόμη στο κλασικό UI.",
+                        Code = code, Title = "Αντιστροφή τύπου εγγράφου", Submit = "Αντιστροφή τύπου εγγράφου",
+                        Warnings = ["Το έγγραφο που επιλέξατε είναι εξερχόμενο. Είστε σίγουρος ότι θέλετε να μετατραπεί σε εισερχόμενο;"],
+                        Fields =
+                        [
+                            new()
+                            {
+                                Kind = "search", Key = "Sender", Label = "Αποστολέας", Source = ContactsSource, Required = true, RequiredMessage = PickSender,
+                                Hint = "Αναζήτηση στις επαφές, από 2 χαρακτήρες.",
+                            },
+                        ],
                     };
                 return new ActionForm
                 {
@@ -207,6 +215,7 @@ public sealed partial class ActionsService
     }
 
     private const string PdfRequired = "Για ολοκλήρωση των εξωτερικών υπογραφών απαιτείται αρχείο Pdf";
+    private const string PickSender = "Επιλέξτε αποστολέα.";
     private const string PickGroup = "Επιλέξτε υπηρεσιακή μονάδα.";
 
     /* ---------- opinion ---------- */
@@ -422,7 +431,8 @@ public sealed partial class ActionsService
             "UiConvertSxedioAndUploadFile" when file is null => PickSigned,
             "UiAddDoc" when file is null => PickFile,
             "UiAddDoc" when RazorFields.Bool(v, "ExternallySigned") && !file!.Name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) => PdfRequired,
-            "UiInvertDocument" when RazorFields.List<PersonValue>(v, "CreatedForGroup").Count == 0 => PickGroup,
+            "UiInvertDocument" when RazorFields.List<PersonValue>(v, "CreatedForGroup").Count == 0 && RazorFields.List<LookupItem>(v, "Sender").Count == 0 =>
+                v.ContainsKey("Sender") ? PickSender : PickGroup,
             // «Code» is in the form only when ΚΗΜΔΗΣ publishes the document.
             "UiDiavgeiaPublish" when v.ContainsKey("Code") && string.IsNullOrWhiteSpace(number) => "Συμπληρώστε τον ΑΔΑ.",
             "UiDiavgeiaPublish" when v.ContainsKey("Code") && RazorFields.Day(RazorFields.Text(v, "Date")) is null => "Συμπληρώστε την ημερομηνία.",
@@ -434,7 +444,7 @@ public sealed partial class ActionsService
         };
     }
 
-    private static void MoreFields(RazorFields f, string code, Dictionary<string, JsonElement> v, string comment, int protocolGroup)
+    private static void MoreFields(RazorFields f, string code, Dictionary<string, JsonElement> v, string comment, int protocolGroup, int documentType)
     {
         const string P = Classic.Params;
         IEnumerable<string> Users(string key) => RazorFields.List<PersonValue>(v, key).Where(p => p.UserId is not null).Select(RazorFields.UserInGroup);
@@ -491,6 +501,14 @@ public sealed partial class ActionsService
                 f.Add(P + "Kinisi.Kinds.Id", Classic.KinisiForward);
                 f.Add(P + "Comment.Comment", comment);
                 break;
+            case "UiInvertDocument" when documentType != DocumentType.Incoming:
+            {
+                var sender = RazorFields.List<LookupItem>(v, "Sender").FirstOrDefault(c => c.Id > 0) ?? throw new ApiException(PickSender);
+                f.Contacts(P + "Contact.Sender", [new ContactValue { Id = sender.Id, Name = sender.Label, Email = sender.Emails?.FirstOrDefault() }]);
+                break;
+            }
+            case "UiInvertDocument" when RazorFields.List<PersonValue>(v, "CreatedForGroup").Count == 0:
+                throw new ApiException(PickGroup);
             case "UiInvertDocument":
                 f.Add(P + "CreatedForGroup.CreatedForGroup", RazorFields.List<PersonValue>(v, "CreatedForGroup").First().GroupId);
                 break;

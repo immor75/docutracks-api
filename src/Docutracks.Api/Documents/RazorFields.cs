@@ -142,7 +142,7 @@ internal static class Classic
     public const int ProtocolGroup = 1;
     public const int RoleSanctioner = 29, RoleConsultor = 42;
     public const int SiteDiavgeia = 3, SiteKimdis = 4, SiteNationalPrintHouse = 6;
-    public const int RelationReply = 1, RelationOther = 6;
+    public const int RelationReply = 1, RelationRepetition = 2, RelationOther = 6;
     public const int SignatureFinal = 1, SignatureEndorsement = 2, SignatureAuthor = 3, SignatureRatifier = 4;
     public const string Params = "ActionContext.Current.Parameters.";
 }

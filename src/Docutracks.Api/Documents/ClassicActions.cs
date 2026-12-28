@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Docutracks.Api.Documents;
 
 /// <summary>
@@ -6,7 +8,7 @@ namespace Docutracks.Api.Documents;
 /// only a fixed list of 26 actions, so unassignment, freezing, opinion, approval, ΚΗΜΔΗΣ, cloning,
 /// politis.gov.gr and others would never appear. If a page cannot be read, v1's list is used.
 /// </summary>
-public sealed class ClassicActions(ClassicClient classic, V1Mobile mobile, ILogger<ClassicActions> log)
+public sealed partial class ClassicActions(ClassicClient classic, V1Mobile mobile, ILogger<ClassicActions> log)
 {
     /// <summary>
     /// All actions of a document that is open on screen (UiViewDoc). As in the classic UI, showing the
@@ -48,7 +50,7 @@ public sealed class ClassicActions(ClassicClient classic, V1Mobile mobile, ILogg
         {
             if (!a.Classes.Contains("uiaction")) continue;
             if (a.Classes.Contains("hiddenbyrequest") && !a.Classes.Contains("hiddenbytoggle")) continue;
-            var code = a.Classes.FirstOrDefault(c => c.StartsWith("Ui", StringComparison.Ordinal) && c.Length > 2 && char.IsUpper(c[2]));
+            var code = a.Classes.FirstOrDefault(c => ActionCode().IsMatch(c));
             if (code is null || list.Exists(x => x.Code == code)) continue;
             var mass = V1Mobile.Mass.Contains(code);
             if (massOnly && !mass) continue;
@@ -62,4 +64,7 @@ public sealed class ClassicActions(ClassicClient classic, V1Mobile mobile, ILogg
         }
         return list;
     }
+
+    /// <summary>`UiSend`, or an action of a module: `ProtocolApp_FoldersModule_UiCreateFolder`.</summary>
+    [GeneratedRegex("^(?:ProtocolApp_[A-Za-z]+_)?Ui[A-Z]")] private static partial Regex ActionCode();
 }
